@@ -2600,7 +2600,8 @@ export type ExecResult = {
   /**
    * Why, beside {@link retainedOutput}, when a limit is why: `computer_quota`
    * or `account_quota` (full until objects expire or are deleted: list them
-   * with `results()` and `artifacts()`) or `capacity` (clears by itself).
+   * with `results()` and `artifacts()`) or `capacity` (shared capacity, which
+   * usually clears by itself; see {@link RetainedOutputReason}).
    * Absent for any other reason, and on a platform that does not say.
    */
   retainedOutputReason?: RetainedOutputReason;
@@ -3342,6 +3343,14 @@ export type Webhook = {
    * {@link disabledReason}. Back to `true` by you with an update, which starts
    * fresh, or, for `plan`, by the platform when you choose a plan that includes
    * webhooks.
+   *
+   * `true` does not promise deliveries in one case: while the person who created
+   * the subscription, or who last turned it back on, is suspended or has lost
+   * their seat, it is paused. It stays `enabled: true` with no
+   * {@link disabledReason}, nothing new is queued, and deliveries already queued
+   * end `dropped` with {@link WebhookDelivery.lastError} `paused: the person this
+   * subscription answers for is suspended`. It resumes by itself once that person
+   * is restored; events in between are not delivered.
    */
   enabled: boolean;
   /**
@@ -3351,13 +3360,22 @@ export type Webhook = {
    * oldest first, as many as the plan allows, when the account chooses a plan
    * that includes webhooks; until then `enabled: true` is refused (402).
    * `creator_removed` when the person in {@link createdBy} was removed from the
-   * account, left it, or was made a viewer, `key_revoked` when the API key
-   * in {@link createdBy} was revoked as leaked from the dashboard, and
-   * `session_revoked` when the dashboard session it was made, retargeted or
-   * turned back on from was signed out as leaked: none of the three comes back
-   * on its own, and an owner or member enables it again with an update. A
-   * plain string, not a closed set: the platform may add reasons. Absent while
-   * enabled.
+   * account, left it, or was made a viewer; `key_revoked` when the API key in
+   * {@link createdBy} was revoked as leaked from the dashboard, or when that key
+   * belongs to a connected app (OAuth) whose grant was revoked because its
+   * refresh token was used again after it had been exchanged (a repeat inside
+   * the short grace window that follows the exchange is only refused, and
+   * disables nothing); `session_revoked` when the dashboard session
+   * it was made, retargeted or turned back on from was signed out as leaked;
+   * `pre_verification` when it was made, retargeted or turned back on before
+   * that person's email was verified, and the first proof of the address (a
+   * password reset, the verification link or code, or a Google or GitHub
+   * sign-in) turned it off; `reset_unproven_identity` when that person reset
+   * their password and the reset disconnected a GitHub or Google sign-in whose
+   * email was never confirmed by a code, since whoever held that sign-in could
+   * have made it. None of these five comes back on its own: an owner or member
+   * enables it again with an update, deliberately. A plain string, not a closed
+   * set: the platform may add reasons. Absent while enabled.
    */
   disabledReason?: string;
   disabledAt?: string;
@@ -3560,9 +3578,12 @@ export type WebhookDelivery = {
   /**
    * `pending` (an attempt is scheduled), `in_flight` (one is running),
    * `delivered` (a 2xx came back), `exhausted` (eight attempts failed) or
-   * `dropped` (the subscription was disabled or deleted first, or its queue
+   * `dropped` (the subscription was disabled or deleted first; its queue
    * was full: 10,000 deliveries not yet finished, with {@link lastError}
-   * `queue full`). A dropped delivery is never sent.
+   * `queue full`; or it is paused while the person it answers for is suspended
+   * or has lost their seat, with {@link lastError} `paused: the person this
+   * subscription answers for is suspended` — see {@link Webhook.enabled}). A
+   * dropped delivery is never sent.
    */
   state: string;
   /** How many times it has been sent. Eight is the last. */
@@ -3774,6 +3795,66 @@ export function toSshAccess(d: Record<string, unknown>): SshAccess {
     error: d.error == null ? null : str(d.error),
     raw: { ...d },
   };
+}
+
+// --- guest tokens -----------------------------------------------------------
+
+/**
+ * Whether programs on one computer may fetch a guest token: a short-lived bearer
+ * token, fetched from inside the computer, that calls this API for that
+ * computer only, so no API key has to sit on its disk.
+ */
+export type GuestTokenSetting = {
+  /** Whether programs on the computer may fetch a guest token. On by default. */
+  enabled: boolean;
+  /** How many unexpired guest tokens the computer holds. */
+  activeTokens: number;
+  /**
+   * The address a program on the computer fetches a token from, sending the
+   * header `Mandala-Metadata: true`. Reachable only from inside the computer.
+   */
+  tokenUrl: string;
+  raw: Record<string, unknown>;
+};
+
+/** The setting after a change, and how many tokens turning it off revoked. */
+export type GuestTokenSettingChange = GuestTokenSetting & {
+  /** How many guest tokens turning it off revoked at once; `0` otherwise. */
+  revoked: number;
+};
+
+const tokenCount = (v: unknown, what: string): number => {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+    throw new MandalaError(`expected the guest token setting to carry ${what}`);
+  }
+  return v;
+};
+
+/**
+ * Strict on every field: `enabled` is what an owner reads to know whether
+ * tokens can still be fetched, so one this client cannot read refuses the
+ * answer rather than reading as off, or on.
+ */
+export function toGuestTokenSetting(d: unknown): GuestTokenSetting {
+  if (!isRecord(d)) throw new MandalaError('expected a guest token setting');
+  if (typeof d.enabled !== 'boolean') {
+    throw new MandalaError('expected the guest token setting to say whether it is enabled');
+  }
+  if (!nonEmpty(d.token_url)) {
+    throw new MandalaError('expected the guest token setting to carry its token_url');
+  }
+  return {
+    enabled: d.enabled,
+    activeTokens: tokenCount(d.active_tokens, 'its active_tokens'),
+    tokenUrl: d.token_url,
+    raw: { ...d },
+  };
+}
+
+/** {@link toGuestTokenSetting}, and the count of tokens the change revoked. */
+export function toGuestTokenSettingChange(d: unknown): GuestTokenSettingChange {
+  const setting = toGuestTokenSetting(d);
+  return { ...setting, revoked: tokenCount(setting.raw.revoked, 'its revoked count') };
 }
 
 // --- public URLs ------------------------------------------------------------

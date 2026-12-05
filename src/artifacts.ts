@@ -168,7 +168,10 @@ export async function verifyArtifact(
 /** One artifact as {@link Computer.artifacts} lists it. Read it whole with `artifact()`. */
 export type ArtifactSummary = {
   artifactId: string;
-  /** Its size in bytes. */
+  /**
+   * Its exact size in bytes. Against the byte quotas it counts as at least
+   * 4 KiB; see {@link RetainedQuota}.
+   */
   size: number;
   /**
    * The workspace it was recorded in. One that differs from the computer's

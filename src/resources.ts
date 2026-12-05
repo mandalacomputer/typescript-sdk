@@ -2364,6 +2364,11 @@ export class Webhooks {
    * reads while the account is suspended are skipped for good, with no `gap`
    * standing in for them. An endpoint that keeps failing is disabled after a
    * day; `update({ enabled: true })` starts it again.
+   *
+   * Until the email address of the person making the call (or who made the
+   * API key) is verified, this is a `PermissionDeniedError` whose message
+   * begins `Verify your email before`, with no `reason`; it is not a role
+   * refusal, and verifying the address is the fix.
    */
   async create(args: P.WebhookCreateArgs, opts: CallOptions = {}): Promise<WebhookCreated> {
     const data = await this.#t.json('POST', P.WEBHOOKS, {
@@ -2391,6 +2396,13 @@ export class Webhooks {
    * `failing` disable and starts fresh; `enabled: false` stops deliveries and
    * records that you chose to. `events: []` or `computers: []` CLEARS that
    * filter — the empty list is the platform's spelling of "every one".
+   *
+   * Until the email address of the person making the call (or who made the
+   * API key) is verified, a `url` other than the current one, or
+   * `enabled: true` on a disabled subscription, is a `PermissionDeniedError`
+   * whose message begins `Verify your email before`, with no `reason`, and
+   * nothing changes. A change to the description or filters only,
+   * `enabled: false`, or the same `url` again is not refused.
    */
   async update(
     webhookId: string,
@@ -2422,6 +2434,11 @@ export class Webhooks {
    * `verify` with either passes throughout — so switch the receiver over at
    * leisure, and never in a hurry. Rotating again inside the window replaces
    * the previous secret rather than keeping three.
+   *
+   * Until the email address of the person making the call (or who made the
+   * API key) is verified, this is a `PermissionDeniedError` whose message
+   * begins `Verify your email before`, with no `reason`, and the secret is
+   * unchanged.
    */
   async rotate(webhookId: string, opts: CallOptions = {}): Promise<WebhookCreated> {
     const path = P.webhookAction(webhookId, 'rotate');

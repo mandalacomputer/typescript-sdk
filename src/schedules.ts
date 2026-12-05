@@ -52,7 +52,13 @@ export type AgentSchedule = {
   /** `sch_` and twenty-four hex characters. */
   id: string;
   computerId: string;
-  /** The thread each fire continues, or `null` for a new thread each time. */
+  /**
+   * The thread each fire continues, or `null` when each fire starts afresh and
+   * keeps no thread (its run is still kept, and read back by its `runId`).
+   * When this thread is full, the next fire moves the schedule on to a new
+   * thread that carries on from it, and this field then names the new one: read
+   * it back from the schedule rather than keeping the id you passed.
+   */
   threadId: string | null;
   name: string | null;
   /** Five fields: minute, hour, day of month, month, day of week. */
@@ -103,7 +109,12 @@ export type AgentScheduleArgs = {
   maxSteps?: number;
   /** The most each run may spend, in USD, 0.25 to 20. */
   maxCostUsd?: number;
-  /** A thread of this computer's for every fire to continue. */
+  /**
+   * A thread of this computer's for every fire to continue. Once it is full,
+   * fires continue in a new thread that carries on from it, and the schedule's
+   * {@link AgentSchedule.threadId} changes to name it. `null` or absent: each
+   * fire starts afresh and keeps no thread.
+   */
   threadId?: string | null;
   /** A label of your choosing. */
   name?: string | null;

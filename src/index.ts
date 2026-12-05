@@ -248,6 +248,8 @@ export type {
   ExecResult,
   GuestDirectory,
   GuestDirectoryEntry,
+  GuestTokenSetting,
+  GuestTokenSettingChange,
   GuestWindow,
   Holdings,
   HostPaused,

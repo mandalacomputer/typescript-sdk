@@ -9,6 +9,41 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `Computer.guestTokenSetting()` and `Computer.setGuestTokenEnabled(enabled)`:
+  read whether programs on a computer may fetch guest tokens (with
+  `activeTokens` and `tokenUrl`), and the owner's switch. Turning it off
+  revokes every guest token the computer holds, and the answer's `revoked`
+  says how many.
+
+### Changed
+
+- Documentation brought up to date with the platform:
+  - `Webhook.disabledReason` names `pre_verification` and
+    `reset_unproven_identity`, and `key_revoked` also covers a connected
+    app (OAuth) grant revoked because its refresh token was reused. None of
+    the five security disables comes back on its own.
+  - `Webhook.enabled` and `WebhookDelivery.state`: a subscription whose
+    creator, or whoever turned it back on, is suspended or has lost their
+    seat is paused while staying enabled, and its queued deliveries end
+    `dropped` with `lastError` `paused: the person this subscription answers
+    for is suspended`.
+  - `client.webhooks.create`, `update` (a new `url`, or `enabled: true` on a
+    disabled one) and `rotate` are a `PermissionDeniedError` beginning
+    `Verify your email before` until the caller's email is verified.
+  - Retained results and artifacts: every object is charged at least 4 KiB
+    against each byte quota while listed sizes stay exact, and a `capacity`
+    refusal falls first on an account holding more than an equal share of
+    the platform's store.
+  - `AgentSchedule.threadId`: `null` means each fire starts afresh and keeps
+    no thread; a full thread moves the schedule to a new thread, and
+    `threadId` then names it.
+  - `exec()` and `execBackground()`: the 64 KiB command limit and the Windows
+    `cmd.exe` limit of 8191 characters. A background command keeps the
+    computer awake for its first hour only; after that it needs one of the
+    plan's never-suspend slots, or pin the computer with `idleSuspendMin: 0`.
+
 ## [0.26.0] - 2026-11-22
 
 ### Added

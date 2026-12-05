@@ -256,6 +256,7 @@ type ComputerAction =
   | 'ssh'
   | 'public-urls'
   | 'credential-gateway'
+  | 'guest-token'
   | 'secrets'
   | 'activities'
   | 'signals'
@@ -3660,6 +3661,14 @@ export function sshKeyBody(args: SshKeyAddArgs): Json {
 
 /** The body for `PUT computers/:id/ssh`. */
 export function sshAccessBody(enabled: boolean): Json {
+  if (typeof enabled !== 'boolean') {
+    throw new ValidationError(`enabled must be a boolean (got ${typeof enabled})`);
+  }
+  return { enabled };
+}
+
+/** The body for `PUT computers/:id/guest-token`. */
+export function guestTokenBody(enabled: boolean): Json {
   if (typeof enabled !== 'boolean') {
     throw new ValidationError(`enabled must be a boolean (got ${typeof enabled})`);
   }
