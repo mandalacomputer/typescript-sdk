@@ -348,11 +348,19 @@ export function synchronousResultId(v: Record<string, unknown>): string | undefi
   return canonical(v.stdout_b64) && canonical(v.stderr_b64) ? v.result_id : undefined;
 }
 
-/** How full one retained quota is: what is charged now, and the most it holds. */
+/**
+ * How full one retained quota is: what is charged now, and the most it holds.
+ *
+ * Every object is charged at least 4 KiB (4096 bytes) against each byte quota,
+ * an empty one included, while the sizes listed per object stay exact. So
+ * {@link bytes} can exceed the sum of the listed `bytes` and `size` values (two
+ * empty results list 0 each and charge 8192), and a quota can be full while
+ * the listed sizes add up to well under {@link maxBytes}.
+ */
 export type RetainedQuota = {
   /** Objects charged now, including captures in progress and deleted objects not yet cleaned up. */
   objects: number;
-  /** Bytes charged now, on the same terms. */
+  /** Bytes charged now, on the same terms, each object counted as at least 4 KiB. */
   bytes: number;
   maxObjects: number;
   maxBytes: number;
@@ -376,7 +384,10 @@ export type RetainedResultSummary = {
   resultId: string;
   /** `background-output` or `synchronous-output`. Open: the platform may add a kind. */
   kind: string;
-  /** Bytes charged for it: its retained stdout, stderr and diagnostic. */
+  /**
+   * Its exact size: its retained stdout, stderr and diagnostic. Against the
+   * byte quotas it counts as at least 4 KiB; see {@link RetainedQuota}.
+   */
   bytes: number;
   /**
    * The workspace it was recorded in. One that differs from the computer's

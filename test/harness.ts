@@ -1022,6 +1022,13 @@ export const SSH_ACCESS = {
   error: null,
 };
 
+/** A computer's guest token setting, as a read answers it. */
+export const GUEST_TOKEN_SETTING = {
+  enabled: true,
+  active_tokens: 2,
+  token_url: 'http://10.100.0.1:17842/identity/token',
+};
+
 /** One public URL, as a create, an update and each row of a listing answer it (platform OPL-3753). */
 export const PUBLIC_URL = {
   id: 'pu-0123456789abcdef',
@@ -1317,6 +1324,8 @@ export const anyRoute: Responder = (call) => {
   if (path === '/ssh-keys/challenge') return json(SSH_KEY_CHALLENGE, { status: 201 });
   if (/^\/ssh-keys\/[^/]+$/.test(path)) return new Response(null, { status: 204 });
   if (path.endsWith('/ssh')) return json(SSH_ACCESS);
+  if (path.endsWith('/guest-token'))
+    return json(get ? GUEST_TOKEN_SETTING : { ...GUEST_TOKEN_SETTING, enabled: false, revoked: 2 });
   // The listing is an envelope and the create a 201 of one URL; the delete an ack.
   if (path.endsWith('/credential-gateway'))
     return json(

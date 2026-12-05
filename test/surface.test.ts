@@ -696,6 +696,8 @@ async function exerciseEverything(client: Client): Promise<void> {
   await c.revokeBrowserConnection(browserConnection.id);
   await c.sshAccess();
   await c.setSshAccess(true);
+  await c.guestTokenSetting();
+  await c.setGuestTokenEnabled(false);
 
   // Public URLs (platform OPL-3753): the list, a create with every field, an
   // update with both, and the delete.

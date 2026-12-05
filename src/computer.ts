@@ -103,6 +103,8 @@ import type {
   EgressProxyLastError,
   ExecResult,
   GuestDirectory,
+  GuestTokenSetting,
+  GuestTokenSettingChange,
   GuestWindow,
   Holdings,
   HostPaused,
@@ -147,6 +149,8 @@ import {
   toEgressProxyLastError,
   toExecResult,
   toGuestDirectory,
+  toGuestTokenSetting,
+  toGuestTokenSettingChange,
   toHoldings,
   toHostPaused,
   toInputBatchResult,
@@ -4844,6 +4848,16 @@ export class Computer {
    * replaces** — `cmd.exe /c` sources no profile, so the command sees these
    * variables and nothing else, `PATH` and `SystemRoot` included. Pass what
    * that command needs, or set it inside `command`.
+   *
+   * On Linux and Windows computers `command` is at most 65536 bytes (64 KiB),
+   * the same for {@link execBackground}; a longer one is a `ValidationError`
+   * (400) naming the limit, answered before a suspended computer is resumed.
+   * The guest's shell is handed the command together with the names of the
+   * `env` entries, so a command near the limit with very long `env` names can
+   * be refused the same way. On Windows the command runs through `cmd.exe`,
+   * whose own limit of 8191 characters per command line (including any `cwd`
+   * prefix) applies first: a longer Windows command passes the platform's
+   * check and fails in the guest.
    */
   async exec(
     command: string,
@@ -4910,6 +4924,17 @@ export class Computer {
    * For builds, installs, test suites and servers. Strictly better than
    * backgrounding with `&`, which throws away the exit code and the output.
    * Read what it prints with {@link execPoll}, stop it with {@link execKill}.
+   *
+   * A running background command keeps the computer awake for its FIRST HOUR
+   * only. After that, a computer kept awake only by background commands takes
+   * one of the plan's never-suspend slots (explicitly pinned computers take
+   * them first); with none free it is suspended once its idle window passes,
+   * like any other. The command is not killed, but it makes no progress while
+   * the computer is suspended. For a job longer than an hour, pin the computer
+   * with `idleSuspendMin: 0`, within your plan.
+   *
+   * The command has the same 64 KiB limit as {@link exec}, and on Windows the
+   * same 8191-character `cmd.exe` limit.
    */
   async execBackground(
     command: string,
@@ -6456,6 +6481,52 @@ export class Computer {
       throw new MandalaError(`expected an SSH setting from PUT ${path}`);
     }
     return toSshAccess(data);
+  }
+
+  // --- guest tokens ----------------------------------------------------
+
+  /**
+   * Whether programs on this computer may fetch a guest token, how many
+   * unexpired ones it holds, and where they fetch them.
+   *
+   * A guest token lets a program on the computer call this API without an API
+   * key on its disk: `GET` the {@link GuestTokenSetting.tokenUrl} from inside
+   * the computer with the header `Mandala-Metadata: true`. The token works for
+   * one hour, reaches only this computer, and acts with no more than the member
+   * role. A copy taken off the computer still works from anywhere until it
+   * expires or is revoked, so it is a credential. Anyone on the account may
+   * read this setting.
+   */
+  async guestTokenSetting(opts: CallOptions = {}): Promise<GuestTokenSetting> {
+    const path = P.computerAction(this.id, 'guest-token');
+    const data = await this.#t.json('GET', path, { signal: opts.signal });
+    if (!P.isRecord(data))
+      throw new MandalaError(`expected a guest token setting from GET ${path}`);
+    return toGuestTokenSetting(data);
+  }
+
+  /**
+   * Let programs on this computer fetch guest tokens, or stop them.
+   *
+   * `false` stops new fetches and revokes every guest token the computer holds
+   * at once: each answers 401 from its next request.
+   * {@link GuestTokenSettingChange.revoked} says how many that was — the
+   * switch to reach for when a token may have leaked. `true` lets the computer
+   * fetch them again. Owners only (a `PermissionDeniedError` otherwise), and
+   * not with a guest token.
+   */
+  async setGuestTokenEnabled(
+    enabled: boolean,
+    opts: CallOptions = {},
+  ): Promise<GuestTokenSettingChange> {
+    const path = P.computerAction(this.id, 'guest-token');
+    const data = await this.#t.json('PUT', path, {
+      body: P.guestTokenBody(enabled),
+      signal: opts.signal,
+    });
+    if (!P.isRecord(data))
+      throw new MandalaError(`expected a guest token setting from PUT ${path}`);
+    return toGuestTokenSettingChange(data);
   }
 
   // --- public URLs -----------------------------------------------------

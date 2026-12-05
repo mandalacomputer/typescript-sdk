@@ -3151,6 +3151,26 @@ mandala computers gateway rm my-computer cgw-0123456789abcdef01234567
 `client.credentialGateway` has the same three calls by the computer's id:
 `client.credentialGateway.delete(computerId, bindingId)`.
 
+### Guest tokens
+
+A program running on a computer can call this API without an API key on its
+disk. From inside the computer, `GET` the setting's `tokenUrl` with the header
+`Mandala-Metadata: true`; the answer is a bearer token that works for one hour,
+reaches only that computer, and acts with no more than the member role. Fetch a
+new one before it expires. A copy taken off the computer still works from
+anywhere until then, so treat it as a credential.
+
+Guest tokens are on by default. Anyone on the account can read the setting;
+only an owner can change it, and turning it off revokes every token the
+computer holds at once:
+
+```ts
+const setting = await c.guestTokenSetting(); // { enabled, activeTokens, tokenUrl }
+const change = await c.setGuestTokenEnabled(false); // revokes them all
+console.log(`revoked ${change.revoked} guest tokens`);
+await c.setGuestTokenEnabled(true); // programs on it may fetch tokens again
+```
+
 ### Readiness
 
 ```ts

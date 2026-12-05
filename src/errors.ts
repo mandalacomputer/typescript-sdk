@@ -208,8 +208,12 @@ export type ErrorMetadata = {
  * when a limit is why. `computer_quota` or `account_quota`: that retained quota
  * is full, which clears only when objects expire or are deleted (list them with
  * `results()` and `artifacts()` on the computer), so sending the command again
- * will not help until then. `capacity`: shared store capacity was full, which
- * clears by itself. Open: the platform may add a reason.
+ * will not help until then. Each object counts as at least 4 KiB against a
+ * quota, so a quota can fill while the listed sizes add up to less. `capacity`:
+ * shared store capacity was full, which usually clears by itself as objects
+ * expire; once the platform's store is full, an account holding more than an
+ * equal share of it is refused first, and for that account deleting its own
+ * objects is what helps soonest. Open: the platform may add a reason.
  */
 export type RetainedOutputReason = 'computer_quota' | 'account_quota' | 'capacity' | (string & {});
 
