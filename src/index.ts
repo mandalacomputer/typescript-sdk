@@ -423,7 +423,7 @@ export {
   WEBHOOK_TOLERANCE_S,
 } from './webhooks.js';
 
-export const VERSION = '0.27.0';
+export const VERSION = '0.28.0';
 
 export type {
   Artifact,
