@@ -98,6 +98,7 @@ import {
   type Workspace,
 } from './index.js';
 import * as P from './paths.js';
+import { scheduleBody } from './schedules.js';
 import {
   checkWait,
   deadlineSignal,
@@ -1623,6 +1624,10 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
     };
     for (const key of Object.keys(agentSchedule) as (keyof AgentScheduleUpdate)[])
       if (agentSchedule[key] === undefined) delete agentSchedule[key];
+    if (path === 'agent schedules create')
+      scheduleBody(agentSchedule, true, 'agent schedules create');
+    if (path === 'agent schedules update')
+      scheduleBody(agentSchedule, false, 'agent schedules update');
     if (path === 'agent schedules update' && Object.keys(agentSchedule).length === 0)
       throw new CliError(
         'invalid_arguments',

@@ -196,8 +196,10 @@ function toPage(d: unknown, where: string): AgentSchedulePage {
  * The wire body for a create or a change, checked for type locally; the
  * platform holds the values to its own rules (a cron expression's fields, a
  * known zone, the step and cost ranges) and answers a 400 for any it refuses.
+ * Not part of the package's surface: the CLI checks its flags with it before
+ * any request.
  */
-function scheduleBody(
+export function scheduleBody(
   args: AgentScheduleUpdate,
   required: boolean,
   what: string,

@@ -136,6 +136,31 @@ describe('agent schedules', () => {
     }
   });
 
+  // Codex, round 1 on OPL-7054: a bad --max-steps was sent after a
+  // computer lookup, whose failure then hid the real mistake.
+  it('refuses a value the SDK refuses before looking up the computer', async () => {
+    for (const bad of [
+      ['--max-steps', '1.5'],
+      ['--max-steps', '0'],
+    ]) {
+      const h = harness();
+      const result = await h.run([
+        'agent',
+        'schedules',
+        'create',
+        'p',
+        '--computer',
+        'some-name',
+        '--cron',
+        '0 9 * * *',
+        ...bad,
+      ]);
+      expect(result.code).not.toBe(0);
+      expect(result.frame.error.code).toBe('invalid_arguments');
+      expect(h.rec.calls).toEqual([]);
+    }
+  });
+
   it('lists a page, with --computer as a filter and the next page token', async () => {
     const h = harness();
     const result = await h.run(['agent', 'schedules', 'list', '--computer', ID, '--limit', '5']);
