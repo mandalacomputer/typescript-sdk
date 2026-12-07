@@ -9,6 +9,12 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-07
+
+No TypeScript changes. The version moves in step with the Python SDK's 0.28.1,
+whose CLI fixes (masking keys in every message, and refusing a change by name
+on an incomplete computer listing) bring it to how `mandala` already behaves.
+
 ## [0.28.0] - 2026-12-07
 
 ### Added
@@ -2092,7 +2098,8 @@ No effect on the published surface, listed because it is most of the window.
 - Several parser fixes landed before that scanner was retired, each ported
   to and from the MCP server's byte-identical copy.
 
-[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.28.1...HEAD
+[0.28.1]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.25.0...v0.26.0
