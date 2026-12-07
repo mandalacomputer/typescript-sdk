@@ -9,6 +9,16 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- CLI: `mandala agent schedules create|list|get|update|pause|resume|delete`,
+  the command-line side of `client.agentSchedules`. `delete` needs `--yes`;
+  `update` changes only the flags given, and `--no-thread` / `--no-name`
+  clear those fields.
+- CLI: `mandala computers guest-token <computer> [on|off]` reads a
+  computer's guest token setting, or turns it on or off (off revokes every
+  token it holds, and the command says how many).
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

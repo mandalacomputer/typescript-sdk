@@ -2118,6 +2118,25 @@ console.log(read.nextFireAt, read.recentFires.map((f) => [f.outcome, f.runId]));
   that with `paused`; `list({ computerId, limit, before })` pages like the
   runs; `delete(id)` stops it for good.
 
+From the command line:
+
+```sh
+mandala agent schedules create 'Check the overnight build' --computer workbench \
+  --cron '0 9 * * MON-FRI' --timezone America/New_York --max-steps 60
+mandala agent schedules list --computer workbench   # newest first
+mandala agent schedules get sch_0123456789abcdef01234567
+mandala agent schedules update sch_0123456789abcdef01234567 --cron '30 8 * * *' --no-thread
+mandala agent schedules pause sch_0123456789abcdef01234567   # or resume
+mandala agent schedules delete sch_0123456789abcdef01234567 --yes
+```
+
+`agent schedules create` takes the prompt, `--computer` (a name or an id) and
+`--cron`, and optionally `--timezone`, `--model`, `--max-steps`,
+`--max-cost-usd`, `--thread`, `--name` and `--paused`. `update` changes only
+the flags given (`--no-thread` and `--no-name` clear those two) and refuses to
+run with none. `list` pages as `agent runs list` does. `delete` refuses to run
+without `--yes` (`confirmation_required`, exit 1).
+
 #### Using an OpenAI client with your own model key
 
 The same computer agent is available at
@@ -3170,6 +3189,10 @@ const change = await c.setGuestTokenEnabled(false); // revokes them all
 console.log(`revoked ${change.revoked} guest tokens`);
 await c.setGuestTokenEnabled(true); // programs on it may fetch tokens again
 ```
+
+From the command line, `mandala computers guest-token dev` prints the setting
+(`--json` for the object), and `mandala computers guest-token dev off` (or
+`on`) changes it, saying how many tokens turning it off revoked.
 
 ### Readiness
 
@@ -4408,7 +4431,7 @@ network access and never prompt for input; `logout` needs no network.
 
 | Command group | Available commands |
 | --- | --- |
-| `computers` | `list`, `create`, `get`, `start`, `stop`, `suspend`, `restart`, `delete`, `clone`, `rename`, `resize`, `move`, `idle-suspend`, `end-time`, `browser-proxy set`, `browser-proxy clear`, `browser-proxy get`, `egress-proxy set`, `egress-proxy clear`, `egress-proxy get`, `urls list`, `urls create`, `urls update`, `urls rm`, `gateway list`, `gateway create`, `gateway rm`, `secrets get`, `secrets set`, `view`, `screenshot`, `exec`, `exec-poll`, `exec-kill`, `wait` |
+| `computers` | `list`, `create`, `get`, `start`, `stop`, `suspend`, `restart`, `delete`, `clone`, `rename`, `resize`, `move`, `idle-suspend`, `end-time`, `browser-proxy set`, `browser-proxy clear`, `browser-proxy get`, `egress-proxy set`, `egress-proxy clear`, `egress-proxy get`, `guest-token`, `urls list`, `urls create`, `urls update`, `urls rm`, `gateway list`, `gateway create`, `gateway rm`, `secrets get`, `secrets set`, `view`, `screenshot`, `exec`, `exec-poll`, `exec-kill`, `wait` |
 | `sizes` | `list` |
 | `templates` | `list`, `get`, `validate`, `publish`, `build`, `watch`, `retire`, `schema` |
 | `builds` | `list`, `get`, `progress` |
@@ -4421,7 +4444,7 @@ network access and never prompt for input; `logout` needs no network.
 | `workspaces` | `list`, `get`, `members`, `create`, `rename`, `rm`, `use`, `current` |
 | `files` | `list`, `upload`, `download` |
 | `artifacts` | `get`, `export`, `download`, `rm` |
-| `agent` | `run`, `chat`, `resume`, `runs list`, `runs get`, `runs cancel`, `threads list`, `threads get`, `threads delete` |
+| `agent` | `run`, `chat`, `resume`, `runs list`, `runs get`, `runs cancel`, `threads list`, `threads get`, `threads delete`, `schedules create`, `schedules list`, `schedules get`, `schedules update`, `schedules pause`, `schedules resume`, `schedules delete` |
 | `ssh-key` | `list`, `add`, `rm` |
 | Top-level commands | `login`, `logout`, `whoami`, `version`, `account`, `usage`, `billing`, `credits`, `ssh`, `ssh-access`, `ssh-config`, `terminal`, `scp`, `manifest`, `completion` |
 
