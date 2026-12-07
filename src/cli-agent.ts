@@ -30,6 +30,9 @@ import type {
   AgentArgs,
   AgentRun,
   AgentRunArgs,
+  AgentSchedule,
+  AgentScheduleArgs,
+  AgentScheduleUpdate,
   AgentThreadSummary,
   AgentThreadTurn,
   Client,
@@ -401,6 +404,133 @@ export async function agentThreadsDelete(
   signal: AbortSignal,
 ): Promise<number> {
   await client.agentThreads.delete(id, { signal });
+  return output.result({ id, deleted: true });
+}
+
+/** A schedule, its prompt masked as a run's is (see {@link redactCut}). */
+const scheduleSafe = (io: CliIO, schedule: AgentSchedule): AgentSchedule => ({
+  ...schedule,
+  prompt: redactCut(io, schedule.prompt),
+});
+
+/** Whether a schedule fires, for a table: `active`, or `paused` and why. */
+const scheduleState = (s: AgentSchedule) =>
+  s.paused ? `paused${s.pausedReason ? ` (${s.pausedReason})` : ''}` : 'active';
+
+/** `agent schedules list`: a page, newest first, as `agent runs list` pages. */
+export async function agentSchedulesList(
+  client: Client,
+  io: CliIO,
+  output: Output,
+  args: P.AgentScheduleListArgs,
+  signal: AbortSignal,
+): Promise<number> {
+  const page = await client.agentSchedules.list(args, { signal });
+  const schedules = page.schedules.map((schedule) => scheduleSafe(io, schedule));
+  if (output.json)
+    return output.result({
+      schedules: schedules.map(shown),
+      has_more: page.hasMore,
+      next_before: page.nextBefore,
+    });
+  listTable(
+    io,
+    ['ID', 'STATE', 'COMPUTER', 'CRON', 'TIMEZONE', 'NEXT FIRE', 'NAME', 'PROMPT'],
+    schedules.map((s) => [
+      s.id,
+      scheduleState(s),
+      s.computerId,
+      s.cron,
+      s.timezone,
+      s.nextFireAt ?? '-',
+      s.name ?? '-',
+      promptCell(io, s.prompt),
+    ]),
+    'No agent schedules on this page.',
+  );
+  morePages(output, page.nextBefore, 'schedules');
+  return 0;
+}
+
+/** A schedule for a person: what it runs, when, and its latest fires. */
+function scheduleLines(io: CliIO, s: AgentSchedule): string {
+  const safe = (text: string) =>
+    terminalSafe(redact(text, io.env, io.secrets) as string, { keepNewlines: false });
+  const lines = [
+    `${s.id} on ${s.computerId}${s.name ? ` (${s.name})` : ''}: ${scheduleState(s)}`,
+    `cron: ${s.cron} (${s.timezone})`,
+    `next fire: ${s.nextFireAt ?? '-'}; last fire: ${s.lastFireAt ?? '-'}${s.lastRunId ? ` (run ${s.lastRunId})` : ''}`,
+    `model: ${s.model}; max steps: ${s.maxSteps}; max cost: $${s.maxCostUsd}`,
+    `thread: ${s.threadId ?? 'none (each fire starts afresh)'}`,
+    `prompt: ${s.prompt}`,
+  ].map(safe);
+  if (s.recentFires.length) {
+    lines.push('recent fires:');
+    for (const f of s.recentFires)
+      lines.push(
+        safe(
+          `  ${f.scheduledFor} ${f.outcome}${f.runId ? ` run ${f.runId}` : ''}${f.error ? `: ${f.error}` : ''}`,
+        ),
+      );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** One schedule as a command answers it: decoded with `--json`, else for a person. */
+function scheduleResult(io: CliIO, output: Output, schedule: AgentSchedule): number {
+  const s = scheduleSafe(io, schedule);
+  if (output.json) return output.result(shown(s));
+  io.stdout.write(scheduleLines(io, s));
+  return 0;
+}
+
+/** `agent schedules create`: the schedule as made, exit 0. */
+export async function agentSchedulesCreate(
+  client: Client,
+  io: CliIO,
+  output: Output,
+  computerId: string,
+  args: AgentScheduleArgs,
+  signal: AbortSignal,
+): Promise<number> {
+  return scheduleResult(
+    io,
+    output,
+    await client.agentSchedules.create(computerId, args, { signal }),
+  );
+}
+
+/** `agent schedules get`. */
+export async function agentSchedulesGet(
+  client: Client,
+  io: CliIO,
+  output: Output,
+  id: string,
+  signal: AbortSignal,
+): Promise<number> {
+  return scheduleResult(io, output, await client.agentSchedules.get(id, { signal }));
+}
+
+/** `agent schedules update`, `pause` and `resume`: the schedule as changed. */
+export async function agentSchedulesUpdate(
+  client: Client,
+  io: CliIO,
+  output: Output,
+  id: string,
+  changes: AgentScheduleUpdate,
+  signal: AbortSignal,
+): Promise<number> {
+  return scheduleResult(io, output, await client.agentSchedules.update(id, changes, { signal }));
+}
+
+/** `agent schedules delete`. */
+export async function agentSchedulesDelete(
+  client: Client,
+  output: Output,
+  id: string,
+  signal: AbortSignal,
+): Promise<number> {
+  await client.agentSchedules.delete(id, { signal });
   return output.result({ id, deleted: true });
 }
 

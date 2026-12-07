@@ -11,6 +11,11 @@ import {
   agentRunsCancel,
   agentRunsGet,
   agentRunsList,
+  agentSchedulesCreate,
+  agentSchedulesDelete,
+  agentSchedulesGet,
+  agentSchedulesList,
+  agentSchedulesUpdate,
   agentSession,
   agentThreadsDelete,
   agentThreadsGet,
@@ -80,6 +85,7 @@ import {
 import {
   type AccountQuota,
   type AgentArgs,
+  type AgentScheduleUpdate,
   type BackgroundExec,
   type BuildProgress,
   type Client,
@@ -92,6 +98,7 @@ import {
   type Workspace,
 } from './index.js';
 import * as P from './paths.js';
+import { scheduleBody } from './schedules.js';
 import {
   checkWait,
   deadlineSignal,
@@ -1597,6 +1604,40 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
       (wait.timeoutMs !== undefined || wait.pollMs !== undefined)
     )
       throw new CliError('invalid_arguments', '--timeout-ms and --poll-ms go with --wait');
+    if (path === 'agent schedules list')
+      P.agentSchedulesQuery({
+        limit: agentPage.limit,
+        before: agentPage.before,
+        computerId: s('computer'),
+      });
+    // What a schedule is made or changed with, checked before any request.
+    const agentSchedule: AgentScheduleUpdate = {
+      cron: s('cron'),
+      timezone: s('timezone'),
+      prompt: path === 'agent schedules create' ? target : s('prompt'),
+      model: s('model'),
+      maxSteps: n('max-steps'),
+      maxCostUsd: n('max-cost-usd'),
+      threadId: b('no-thread') ? null : s('thread'),
+      name: b('no-name') ? null : s('name'),
+      paused: path === 'agent schedules create' && b('paused') ? true : undefined,
+    };
+    for (const key of Object.keys(agentSchedule) as (keyof AgentScheduleUpdate)[])
+      if (agentSchedule[key] === undefined) delete agentSchedule[key];
+    if (path === 'agent schedules create')
+      scheduleBody(agentSchedule, true, 'agent schedules create');
+    if (path === 'agent schedules update')
+      scheduleBody(agentSchedule, false, 'agent schedules update');
+    if (path === 'agent schedules update' && Object.keys(agentSchedule).length === 0)
+      throw new CliError(
+        'invalid_arguments',
+        'agent schedules update needs something to change: --cron, --prompt, --timezone, --model, --max-steps, --max-cost-usd, --thread, --no-thread, --name or --no-name',
+      );
+    if (path === 'agent schedules delete' && !b('yes'))
+      throw new CliError(
+        'confirmation_required',
+        `deleting schedule ${target} stops it firing for good; runs it already started are untouched. Pass --yes to delete it`,
+      );
     // Deleted for good, so not on a bare command, as artifacts rm is not.
     if (path === 'agent threads delete' && !b('yes'))
       throw new CliError(
@@ -2060,6 +2101,26 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
         return await computerSecretsSet(client, await computer(), bindings, output, signal, {
           keepRevision: b('keep-revision') === true,
         });
+      case 'computers guest-token': {
+        const c = await computer();
+        const state = args[1];
+        const setting =
+          state === undefined
+            ? await c.guestTokenSetting(call)
+            : await c.setGuestTokenEnabled(state === 'on', call);
+        if (json) return output.result(setting.raw);
+        const revoked =
+          'revoked' in setting && typeof setting.revoked === 'number' && setting.revoked > 0
+            ? `; revoked ${setting.revoked} token${setting.revoked === 1 ? '' : 's'}`
+            : '';
+        io.stdout.write(
+          `${printable([
+            `${c.name || c.id}: guest tokens ${setting.enabled ? 'on' : 'off'} (${setting.activeTokens} active${revoked})`,
+            `fetch from inside the computer: GET ${setting.tokenUrl} with the header Mandala-Metadata: true`,
+          ])}\n`,
+        );
+        return 0;
+      }
       case 'computers urls list':
         return output.result(
           (await client.publicUrls.list(await urlComputerId(client, target, signal), call)).raw,
@@ -2688,6 +2749,52 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
           },
           signal,
         );
+      case 'agent schedules create':
+        return await agentSchedulesCreate(
+          client,
+          io,
+          output,
+          (await resolveComputer(client, s('computer')!, signal)).id,
+          { ...agentSchedule, cron: agentSchedule.cron!, prompt: agentSchedule.prompt! },
+          signal,
+        );
+      case 'agent schedules list':
+        return await agentSchedulesList(
+          client,
+          io,
+          output,
+          {
+            limit: agentPage.limit,
+            before: agentPage.before,
+            computerId:
+              s('computer') === undefined
+                ? undefined
+                : await operationsComputer(
+                    client,
+                    s('computer')!,
+                    output,
+                    signal,
+                    'agent schedules',
+                  ),
+          },
+          signal,
+        );
+      case 'agent schedules get':
+        return await agentSchedulesGet(client, io, output, target, signal);
+      case 'agent schedules update':
+        return await agentSchedulesUpdate(client, io, output, target, agentSchedule, signal);
+      case 'agent schedules pause':
+      case 'agent schedules resume':
+        return await agentSchedulesUpdate(
+          client,
+          io,
+          output,
+          target,
+          { paused: path === 'agent schedules pause' },
+          signal,
+        );
+      case 'agent schedules delete':
+        return await agentSchedulesDelete(client, output, target, signal);
       case 'agent threads get':
         return await agentThreadsGet(client, io, output, target, signal);
       case 'agent threads delete':

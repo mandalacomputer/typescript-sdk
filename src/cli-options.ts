@@ -147,6 +147,13 @@ export const GLOBAL_FLAGS: readonly Flag[] = [
   bool('help', 'Show help without credentials or network', { alias: 'h' }),
 ];
 
+const scheduleFields = [
+  flag('timezone', 'The IANA time zone the cron is read in, such as Europe/London (default UTC)'),
+  flag('model', 'The model each run uses'),
+  num('max-steps', 'The step cap of each run, 1 to 500'),
+  num('max-cost-usd', 'The most each run may spend, in USD, 0.25 to 20'),
+];
+
 export const COMMANDS: readonly Command[] = [
   command(
     'login',
@@ -404,6 +411,14 @@ export const COMMANDS: readonly Command[] = [
     "Read a computer's egress proxy, and whether it is in effect yet",
     ['computer'],
   ),
+  {
+    ...command(
+      'computers guest-token',
+      'Show whether programs on a computer may fetch a guest token (a short-lived key for this computer alone), or turn that on or off; off revokes every token it holds',
+      ['computer', 'state?'],
+    ),
+    argumentChoices: { state: ['on', 'off'] },
+  },
   command('computers urls list', "List a computer's public URLs, and whether they can answer", [
     'computer',
   ]),
@@ -953,6 +968,69 @@ export const COMMANDS: readonly Command[] = [
     'agent threads delete',
     'Delete a thread and its turns; it cannot be continued again. What its runs did to the desktop stands',
     ['thread'],
+    [bool('yes', 'Confirm the deletion', confirm)],
+  ),
+  command(
+    'agent schedules create',
+    "Make a schedule on a computer: each time its cron comes round, a background agent run is started with the prompt, on the account's AI credits",
+    ['prompt'],
+    [
+      flag('computer', 'Target computer name or ID', { required: true }),
+      flag(
+        'cron',
+        'When to run: five fields, minute hour day-of-month month day-of-week; at most once every five minutes',
+        { required: true },
+      ),
+      ...scheduleFields,
+      flag(
+        'thread',
+        "A thread of the computer's for every fire to continue (default: each fire starts afresh and keeps no thread)",
+      ),
+      flag('name', 'A label of your choosing'),
+      bool('paused', 'Make it paused: it does not fire until resumed'),
+    ],
+  ),
+  command(
+    'agent schedules list',
+    'List agent schedules, newest first; pass next_before back as --before for the next page',
+    [],
+    [
+      flag('computer', "Only this computer's schedules, by name or ID"),
+      num('limit', 'Page size, 1 to 100 (default 20)'),
+      flag('before', 'The next_before of the page before'),
+    ],
+  ),
+  command('agent schedules get', 'Read a schedule: when it next fires, and its 20 latest fires', [
+    'schedule',
+  ]),
+  command(
+    'agent schedules update',
+    "Change a schedule's fields; what is not given stays. It acts as this key from then on, and its next fire is the first time after now",
+    ['schedule'],
+    [
+      flag('cron', 'When to run: five fields; at most once every five minutes'),
+      flag('prompt', 'What each run is asked to do'),
+      ...scheduleFields,
+      flag('thread', "A thread of the computer's for every fire to continue", {
+        conflicts: ['no-thread'],
+      }),
+      bool('no-thread', 'Each fire starts afresh and keeps no thread', { conflicts: ['thread'] }),
+      flag('name', 'A label of your choosing', { conflicts: ['no-name'] }),
+      bool('no-name', 'Remove its label', { conflicts: ['name'] }),
+    ],
+  ),
+  command('agent schedules pause', 'Pause a schedule: it does not fire until resumed', [
+    'schedule',
+  ]),
+  command(
+    'agent schedules resume',
+    'Resume a schedule, whatever paused it; it acts as this key from then on',
+    ['schedule'],
+  ),
+  command(
+    'agent schedules delete',
+    'Delete a schedule; runs it already started are untouched',
+    ['schedule'],
     [bool('yes', 'Confirm the deletion', confirm)],
   ),
   {
