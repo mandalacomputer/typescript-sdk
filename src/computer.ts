@@ -40,7 +40,8 @@ import {
 } from './browser-connection.js';
 import {
   // `GatewayTimeoutError`, `InsufficientCreditsError`, `isTransient`,
-  // `ModelProviderError` and `PlanLimitError` are TYPE-ONLY,
+  // `ModelProviderError`, `PlanLimitError`, `suspendNotStarted` and
+  // `UnavailableError` are TYPE-ONLY,
   // and kept rather than dropped: every reference to them in this file is a
   // `{@link}` in a doc comment, so as values they are dead, and
   // `verbatimModuleSyntax` would emit a runtime import for bindings nothing
@@ -63,13 +64,16 @@ import {
   type isTransient,
   MandalaError,
   type ModelProviderError,
+  markClipboardWriteBusy,
   markReplayUnsafe,
   NotFoundError,
   type PlanLimitError,
   RangeNotSatisfiableError,
   RateLimitError,
+  type suspendNotStarted,
   TimeoutError,
   TooLargeError,
+  type UnavailableError,
   ValidationError,
 } from './errors.js';
 import {
@@ -1709,9 +1713,29 @@ export class Computer {
    * session — same processes, same open windows — in about a second instead of
    * booting. {@link stop} discards it and leaves an ordinary stopped computer.
    *
-   * The computer must be running. Raises `ConflictError` for the states that
-   * clear on their own — a capture or a clone reading the disk, a migration in
-   * flight, or somebody driving the guest at that moment.
+   * The computer must be running: a stopped one answers `ConflictError` with
+   * {@link APIError.reason} `unavailable`, and `start()` is the fix.
+   *
+   * NOT EVERY `ConflictError` HERE CLEARS BY WAITING. Only `reason:
+   * "contention"` does — a capture or a clone reading the disk, a migration in
+   * flight, somebody driving the guest at that moment, secrets on their way to
+   * the guest — and {@link isTransient} answers true for it. `reason:
+   * "unsupported"` (a computer holding secrets whose session they never
+   * reached, or a host that cannot read the computer's process) clears only
+   * with a stop and a start, or a host repair by support. A 409 with no
+   * `reason` is unclassified: the guest did not say whether its secrets
+   * reached the boot it is running, and waiting does not settle it.
+   *
+   * An {@link UnavailableError} (503) can also mean the host does not have the
+   * disk space to save this computer's memory while keeping its own reserve
+   * free.
+   *
+   * {@link suspendNotStarted} tells a refusal made before saving began (a 400,
+   * 409 or 503 whose body carries `suspend_outcome: "not_started"`): nothing
+   * was paused or saved, the computer keeps running, and the same call may be
+   * sent again later, under the same idempotency key. A refusal WITHOUT it may
+   * already have saved the session, whatever its status: {@link refresh} before
+   * any other lifecycle call, because {@link stop} discards a saved session.
    */
   async suspend(opts: CallOptions & IdempotencyOptions = {}): Promise<this> {
     return this.#power('suspend', opts);
@@ -4117,12 +4141,30 @@ export class Computer {
    * than on the read for exactly that reason: a Linux guest needs its desktop's
    * clipboard tool in its image (`xclip` on X11, `wl-clipboard` on Wayland;
    * see {@link clipboard}), and the refusal names it.
+   *
+   * An {@link UnavailableError} (503) with {@link APIError.reason}
+   * `contention` and a `retryAfterMs` means the host was holding as much
+   * guest-agent output as it has room for, so the guest's answer could not be
+   * read. It clears in about a second. The text may already be on the
+   * clipboard, and sending the same text again is safe, so
+   * {@link isTransient} answers true for it on this call: wait the
+   * `retryAfterMs`, then send it again. The SDK does not resend it for you.
    */
   async setClipboard(text: string, opts: CallOptions = {}): Promise<void> {
-    await this.#t.json('PUT', P.computerAction(this.id, 'clipboard'), {
-      body: P.clipboardBody(text),
-      signal: opts.signal,
-    });
+    // Read the signal once: the guard below must test the signal the request
+    // actually used, even if the caller swaps it on a shared options object.
+    const { signal } = opts;
+    try {
+      await this.#t.json('PUT', P.computerAction(this.id, 'clipboard'), {
+        body: P.clipboardBody(text),
+        signal,
+      });
+    } catch (err) {
+      // A cancelled call rethrows the caller's own abort reason, which may be
+      // another route's 503 (a synchronous command's): that one stays final.
+      if (!(signal?.aborted && err === signal.reason)) markClipboardWriteBusy(err);
+      throw err;
+    }
   }
 
   // --- controlling ----------------------------------------------------

@@ -9,6 +9,24 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `suspendNotStarted(err)`: recognises a `suspend()` refusal (400, 409 or
+  503) whose body carries `suspend_outcome: "not_started"`. Nothing was
+  paused or saved, so the same call may be sent again. A refusal without it
+  may have saved the session: refresh the computer before `stop()` or
+  `restart()`. The `suspend()` docs now say which 409s clear by waiting (only
+  `contention`) and describe the 503 refused for lack of disk space.
+- `CreditLotKind` names `trial_grant`, the free trial's AI credit grant.
+
+### Fixed
+
+- `isTransient()` answers `true` for a `setClipboard()` refused with 503 and
+  `reason: "contention"` (the host's guest-agent output budget was full). The
+  platform says it clears in about a second and that sending the same text
+  again is safe. The same 503 on any other call is unchanged, including one
+  passed to `setClipboard()` as its signal's abort reason.
+
 ## [0.28.1] - 2026-12-07
 
 No TypeScript changes. The version moves in step with the Python SDK's 0.28.1,

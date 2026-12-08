@@ -446,8 +446,9 @@ const CONFLICT_CODES_CLEAR: ReadonlySet<string> = new Set([
  * and the same request is safe to send again once the wait is over.
  *
  * Its own rule rather than a third word beside `contention` and `starting`:
- * those clear on a 400 or a 409, and this one on a 503 — the one 503 a change
- * may be sent again after, where every other is an unknown outcome. Only the
+ * those clear on a 400 or a 409, and this one on a 503, where a change is
+ * otherwise an unknown outcome (a clipboard write's busy 503 is the one other
+ * exception, and only on that route). Only the
  * top-level word counts, as in {@link isTransient}'s other reason rules: a
  * nested one belongs to a run's own error.
  *
@@ -499,6 +500,53 @@ export function trialUnavailable(err: unknown): err is UnavailableError {
     typeof body.error === 'string' &&
     (body.operation_id === undefined || body.operation_id === null)
   );
+}
+
+/**
+ * Whether this is a refusal of `suspend()` that the platform says was made
+ * before saving began: a `400`, `409` or `503` whose body carries
+ * `suspend_outcome: "not_started"`. Nothing was paused or saved, the computer
+ * keeps running, and the same call may be sent again under the same
+ * idempotency key.
+ *
+ * Without the field, a refused suspend may already have saved the computer's
+ * session, and the status alone does not say whether saving began. Read the
+ * computer (`refresh()`) before any other lifecycle call: `stop()` discards a
+ * saved session.
+ *
+ * {@link isTransient} still answers false for a `503` here: whether to suspend
+ * again is the caller's decision, as with {@link trialUnavailable}.
+ */
+export function suspendNotStarted(err: unknown): err is APIError {
+  if (!(err instanceof APIError) || viaRedirect.has(err)) return false;
+  if (err.status !== 400 && err.status !== 409 && err.status !== 503) return false;
+  return errorRecord(err.body)?.suspend_outcome === 'not_started';
+}
+
+/**
+ * Errors from `setClipboard()` answered `503` with the top-level
+ * `reason: "contention"`: the host was holding as much guest-agent output as it
+ * has room for, so the write's answer could not be read. The platform says it
+ * clears in about a second and that sending the same text again is safe, even
+ * if the first write landed.
+ *
+ * Kept by route rather than read from the body alone, because the same refusal
+ * on other routes (a synchronous command, for one) is not safe to send again:
+ * an error does not carry the path it answered, so only the call that made it
+ * can say which route it was.
+ */
+const clipboardWriteBusy = new WeakSet<APIError>();
+
+/**
+ * @internal Mark `err` as a clipboard write's busy `503` when it is one, so
+ * {@link isTransient} answers true for it. Anything else is left unmarked.
+ */
+export function markClipboardWriteBusy(err: unknown): void {
+  if (!(err instanceof UnavailableError) || err.status !== 503 || viaRedirect.has(err)) return;
+  const body = errorRecord(err.body);
+  if (body?.reason === 'contention' && typeof body.error === 'string') {
+    clipboardWriteBusy.add(err);
+  }
 }
 
 /**
@@ -1823,7 +1871,10 @@ function withoutRefusalReason(body: unknown): unknown {
  * own unprefixed 429 there is unchanged. A 503 with `reason: "draining"` on a
  * call that starts a run is the other way round: the platform refusing new runs
  * during an update before anything started, so this answers true for it,
- * whatever the method (OPL-6094).
+ * whatever the method (OPL-6094). So is a `setClipboard()` answered 503 with
+ * `reason: "contention"`: the host's guest-agent output budget was full, it
+ * clears in about a second, and the platform says sending the same text again
+ * is safe. The same 503 on any other change keeps the 503 rule below.
  * A 403 there without `reason: "revoked"` may likewise be the model key's own
  * `permission_error`. A 403 that arrives as the run's `error` event — a
  * refusal after the run started — reaches `agent()`'s thrown error without
@@ -1906,10 +1957,16 @@ export function isTransient(err: unknown): boolean {
     if (REASON_PERMANENT.has(err.reason)) return false;
   }
   // A call that starts an agent run, refused during a platform update before
-  // anything started (OPL-6094): the one 503 that is safe to send again
-  // whatever the method. Ahead of the 503 rule below, which would call a
-  // POST's refusal an unknown outcome.
+  // anything started (OPL-6094): a 503 that is safe to send again whatever the
+  // method. Ahead of the 503 rule below, which would call a POST's refusal an
+  // unknown outcome.
   if (refusedWhileDraining(err)) return true;
+  // A clipboard write the host could not hear the answer to because its
+  // guest-agent output budget was full: the platform says to send the same
+  // text again after the Retry-After, and that doing so is safe even if the
+  // first write landed. Only `setClipboard()` marks it; the same 503 on any
+  // other route keeps the rule below.
+  if (err instanceof APIError && clipboardWriteBusy.has(err)) return true;
   // {@link OriginUnreachableError} is deliberately not here, and 502 and 504
   // are not either. All of them mean the outcome is unknown, which is exactly
   // what an embedder replaying a create cannot afford — one computer becomes

@@ -849,6 +849,13 @@ Wayland) is refused permanently, and the refusal names the tool. Install that
 tool in the guest — you have root there — or create a new computer from an
 image that includes it.
 
+A **503** with `reason: "contention"` and a `retryAfterMs` means the host was
+holding as much guest-agent output as it has room for, so the guest's answer
+could not be read. It clears in about a second. The text may already be on the
+clipboard, and sending the same text again is safe, so `isTransient()` answers
+`true` for it on `setClipboard()`: wait the `retryAfterMs` and send it again.
+The same 503 on other calls, such as a synchronous `exec`, stays final.
+
 The two differ on one thing worth knowing: `setClipboard()` **resumes a
 suspended computer**, because putting text on a clipboard is the first half of
 pasting it and that is somebody working on the machine. `clipboard()` does not —
@@ -2692,6 +2699,29 @@ console.log(c.isSuspended, c.suspendedAt);
 await c.start();                              // same desktop, ~1s
 ```
 
+A suspend can be refused, and not every refusal clears by waiting. A
+`ConflictError` with `reason: "contention"` does (a capture, clone or migration
+reading the disk, or secrets on their way to the guest). `reason: "unsupported"`
+clears only with a stop and a start, or a host repair by support, and a 409 with
+no `reason` is unclassified. An `UnavailableError` (503) can mean the host does
+not have the disk space to save this computer's memory right now.
+
+`suspendNotStarted(err)` recognises a refusal made before saving began: a 400,
+409 or 503 whose body carries `suspend_outcome: "not_started"`. Nothing was
+paused or saved and the computer keeps running, so the same call may be sent
+again later under the same idempotency key. A refusal **without** it may already
+have saved the session, whatever its status: call `c.refresh()` before any other
+lifecycle call, because `stop()` discards a saved session.
+
+```ts
+try {
+  await c.suspend();
+} catch (err) {
+  if (suspendNotStarted(err)) { /* still running: try again later */ }
+  else { await c.refresh(); /* read c.isSuspended before stop() or restart() */ }
+}
+```
+
 `await c.start({ resumeOnly: true })` resumes only if a saved session still
 exists. If the computer is stopped without one, the request succeeds without
 booting it. Success therefore does not guarantee a running computer. The handle
@@ -4128,6 +4158,7 @@ import {
   ValidationError,     // a TypeError: your argument, refused before it was sent
   isTransient,
   trialUnavailable,    // a trial's 503 that was refused before it was sent anywhere
+  suspendNotStarted,   // a suspend refused before saving began; see Suspending
 } from 'mandala-computer';
 
 try {
