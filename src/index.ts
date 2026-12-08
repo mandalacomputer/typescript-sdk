@@ -179,6 +179,7 @@ export {
   PlanLimitError,
   RangeNotSatisfiableError,
   RateLimitError,
+  suspendNotStarted,
   TimeoutError,
   TooLargeError,
   trialUnavailable,

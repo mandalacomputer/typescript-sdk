@@ -1567,10 +1567,17 @@ export function toUsageReport(d: Record<string, unknown>): UsageReport {
 
 /**
  * Where a lot of AI credits came from: `plan_grant` (the plan's monthly
- * grant), `admin_grant`, `topup` (a purchased pack) or `adjust`. An open set:
- * a kind this version does not know is kept as sent.
+ * grant), `trial_grant` (the free trial's AI credit grant), `admin_grant`,
+ * `topup` (a purchased pack) or `adjust`. An open set: a kind this version
+ * does not know is kept as sent.
  */
-export type CreditLotKind = 'plan_grant' | 'admin_grant' | 'topup' | 'adjust' | (string & {});
+export type CreditLotKind =
+  | 'plan_grant'
+  | 'trial_grant'
+  | 'admin_grant'
+  | 'topup'
+  | 'adjust'
+  | (string & {});
 
 /**
  * What one ledger entry did: `credit` adds a lot, `debit` and `clawback`
