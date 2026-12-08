@@ -440,10 +440,13 @@ describe('guest identity token on start', () => {
     );
     const f = flow();
     f.deps.guestToken = (origin, signal) => fetchGuestToken(meta, origin, signal, 50);
-    const began = performance.now();
-    expect((await f.run()).api_key).toBe(apiKey);
-    expect(performance.now() - began).toBeLessThan(1000);
+    vi.useFakeTimers();
+    const login = f.run();
+    await vi.advanceTimersByTimeAsync(49);
+    expect(aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     expect(aborted).toBe(true);
+    expect((await login).api_key).toBe(apiKey);
     for (const [, init] of f.fetch.mock.calls) expect(authorizationOf(init)).toBeNull();
   });
 
