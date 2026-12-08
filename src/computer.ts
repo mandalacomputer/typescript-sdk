@@ -4151,15 +4151,18 @@ export class Computer {
    * `retryAfterMs`, then send it again. The SDK does not resend it for you.
    */
   async setClipboard(text: string, opts: CallOptions = {}): Promise<void> {
+    // Read the signal once: the guard below must test the signal the request
+    // actually used, even if the caller swaps it on a shared options object.
+    const { signal } = opts;
     try {
       await this.#t.json('PUT', P.computerAction(this.id, 'clipboard'), {
         body: P.clipboardBody(text),
-        signal: opts.signal,
+        signal,
       });
     } catch (err) {
       // A cancelled call rethrows the caller's own abort reason, which may be
       // another route's 503 (a synchronous command's): that one stays final.
-      if (!(opts.signal?.aborted && err === opts.signal.reason)) markClipboardWriteBusy(err);
+      if (!(signal?.aborted && err === signal.reason)) markClipboardWriteBusy(err);
       throw err;
     }
   }

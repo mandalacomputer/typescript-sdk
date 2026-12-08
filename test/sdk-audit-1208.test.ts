@@ -121,6 +121,17 @@ describe('setClipboard: the busy 503', () => {
     expect(isTransient(execErr)).toBe(false);
   });
 
+  it('checks the signal the write used, not one swapped onto the options later', async () => {
+    const { rec, setup } = abortHarness();
+    const { computer, execErr } = await setup();
+    const opts: { signal?: AbortSignal } = { signal: AbortSignal.abort(execErr) };
+    const pending = computer.setClipboard('x', opts).catch((e: unknown) => e);
+    opts.signal = new AbortController().signal;
+    expect(await pending).toBe(execErr);
+    expect(rec.calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+    expect(isTransient(execErr)).toBe(false);
+  });
+
   it('documents the 503 on setClipboard', () => {
     const source = readFileSync(new URL('../src/computer.ts', import.meta.url), 'utf8');
     const at = source.indexOf('  async setClipboard(');
