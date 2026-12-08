@@ -4157,7 +4157,9 @@ export class Computer {
         signal: opts.signal,
       });
     } catch (err) {
-      markClipboardWriteBusy(err);
+      // A cancelled call rethrows the caller's own abort reason, which may be
+      // another route's 503 (a synchronous command's): that one stays final.
+      if (!(opts.signal?.aborted && err === opts.signal.reason)) markClipboardWriteBusy(err);
       throw err;
     }
   }

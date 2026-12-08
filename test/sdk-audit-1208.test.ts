@@ -72,6 +72,55 @@ describe('setClipboard: the busy 503', () => {
     expect(isTransient(errorForStatus(503, 'x', BUSY, { method: 'PUT' }))).toBe(false);
   });
 
+  // The caller's own abort reason is rethrown as-is; marking it would turn
+  // another route's final 503 (a synchronous command's) into a transient one.
+  const abortHarness = () => {
+    const controller = { current: undefined as AbortController | undefined };
+    const state = { execErr: undefined as unknown };
+    const { rec, client: c } = client((call) => {
+      if (call.method === 'POST' && call.path.endsWith('/exec')) {
+        return answer(503, BUSY, { 'retry-after': '1' });
+      }
+      if (call.method === 'PUT' && call.path.endsWith('/clipboard')) {
+        // Cancelled while the write is out, with the exec's error as the reason.
+        controller.current?.abort(state.execErr);
+        return answer(503, BUSY, { 'retry-after': '1' });
+      }
+      return anyRoute(call);
+    });
+    const setup = async () => {
+      const computer = await c.computers.get('vm-1');
+      state.execErr = await computer.exec('true').catch((e: unknown) => e);
+      expect(state.execErr).toBeInstanceOf(UnavailableError);
+      expect(isTransient(state.execErr)).toBe(false);
+      return { computer, execErr: state.execErr };
+    };
+    return { rec, controller, setup };
+  };
+
+  it("leaves an already-aborted signal's reason unmarked", async () => {
+    const { rec, setup } = abortHarness();
+    const { computer, execErr } = await setup();
+    const thrown = await computer
+      .setClipboard('x', { signal: AbortSignal.abort(execErr) })
+      .catch((e: unknown) => e);
+    expect(thrown).toBe(execErr);
+    expect(rec.calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+    expect(isTransient(execErr)).toBe(false);
+  });
+
+  it('leaves the reason of a signal aborted during the write unmarked', async () => {
+    const { rec, controller, setup } = abortHarness();
+    const { computer, execErr } = await setup();
+    controller.current = new AbortController();
+    const thrown = await computer
+      .setClipboard('x', { signal: controller.current.signal })
+      .catch((e: unknown) => e);
+    expect(thrown).toBe(execErr);
+    expect(rec.calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+    expect(isTransient(execErr)).toBe(false);
+  });
+
   it('documents the 503 on setClipboard', () => {
     const source = readFileSync(new URL('../src/computer.ts', import.meta.url), 'utf8');
     const at = source.indexOf('  async setClipboard(');

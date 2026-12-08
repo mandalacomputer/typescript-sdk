@@ -24,7 +24,8 @@ This is the summary you read to decide whether to upgrade.
 - `isTransient()` answers `true` for a `setClipboard()` refused with 503 and
   `reason: "contention"` (the host's guest-agent output budget was full). The
   platform says it clears in about a second and that sending the same text
-  again is safe. The same 503 on any other call is unchanged.
+  again is safe. The same 503 on any other call is unchanged, including one
+  passed to `setClipboard()` as its signal's abort reason.
 
 ## [0.28.1] - 2026-12-07
 
