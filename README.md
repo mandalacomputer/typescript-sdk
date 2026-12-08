@@ -4422,6 +4422,15 @@ or `MANDALA_BASE_URL`. Bootstrap requests go to the control-plane origin's
 `/api/auth/device/start` and `/api/auth/device/poll`, outside the bearer API path.
 They do not follow redirects.
 
+Run inside a Mandala computer, login first asks for that computer's guest
+identity token (see [Guest tokens](#guest-tokens)), waiting at most 1.5 seconds,
+and sends it as `Authorization: Bearer` on the start request only. The start is
+then counted against that computer's own login allowance rather than one shared
+with other computers. The token is sent only when it was issued for the login's
+own origin; it is never sent on polling, printed or saved. Anywhere else, or if
+the token cannot be fetched (guest tokens off, a timeout, an unexpected answer),
+login starts without it.
+
 The CLI waits at least the advertised interval, respects slowdown/backoff and
 stops at the original ten-minute expiry. Ctrl-C stops waiting and attempts one
 bounded cancellation. An interrupted connection or failed local save can happen

@@ -11,7 +11,7 @@ import {
   selectedProfile,
   trimCredentialWhitespace,
 } from './credentials.js';
-import { deviceLogin, sleepForLogin } from './device-login.js';
+import { deviceLogin, fetchGuestToken, sleepForLogin } from './device-login.js';
 
 export async function loginCommand(
   profile: string | undefined,
@@ -42,6 +42,10 @@ export async function loginCommand(
       fetch: io.login?.fetch ?? globalThis.fetch.bind(globalThis),
       now: io.login?.now ?? (() => performance.now()),
       sleep: io.login?.sleep ?? sleepForLogin,
+      // A replaced login runtime fetches a guest token only through its own hook.
+      guestToken: io.login
+        ? io.login.guestToken
+        : (origin, signal) => fetchGuestToken(globalThis.fetch.bind(globalThis), origin, signal),
       registerSecret: (secret) => {
         if (secret) {
           io.secrets?.add(secret);

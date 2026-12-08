@@ -20,7 +20,7 @@ export type CliIO = {
   env: NodeJS.ProcessEnv;
   createClient: (profile?: string) => Client;
   secrets?: Set<string>;
-  login?: Partial<Pick<DeviceLoginDependencies, 'fetch' | 'now' | 'sleep'>> & {
+  login?: Partial<Pick<DeviceLoginDependencies, 'fetch' | 'now' | 'sleep' | 'guestToken'>> & {
     openBrowser?: (url: string) => Promise<boolean>;
   };
   now: () => Date;
