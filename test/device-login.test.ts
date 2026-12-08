@@ -8,7 +8,13 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../src/cli.js';
 import { type CredentialProfile, readCredentials, saveCredentials } from '../src/credentials.js';
-import { type DeviceLoginDependencies, deviceLogin, sleepForLogin } from '../src/device-login.js';
+import {
+  type DeviceLoginDependencies,
+  deviceLogin,
+  fetchGuestToken,
+  GUEST_TOKEN_URL,
+  sleepForLogin,
+} from '../src/device-login.js';
 
 const corpus = JSON.parse(
   fs.readFileSync(new URL('./fixtures/credentials-v1.json', import.meta.url), 'utf8'),
@@ -364,6 +370,180 @@ describe('anonymous device exchange', () => {
     await expect(f.run()).rejects.toMatchObject({ name: 'AbortError' });
     expect(f.fetch).toHaveBeenCalledTimes(3);
     expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
+describe('guest identity token on start', () => {
+  const guest = `mgt_${'a1'.repeat(24)}`;
+  const tokenAnswer = (over: Record<string, unknown> = {}) =>
+    Response.json({
+      token: guest,
+      token_type: 'Bearer',
+      expires_at: '2026-09-16T01:00:00.000Z',
+      expires_in: 3600,
+      computer_id: 'computer_test',
+      api_base: base,
+      ...over,
+    });
+  const metadata = (answer: () => Promise<Response>) =>
+    vi.fn<typeof globalThis.fetch>(async () => answer());
+  const authorizationOf = (init: RequestInit | undefined) =>
+    new Headers(init?.headers).get('authorization');
+
+  it('sends the guest token on start only, never on poll, and registers it as a secret', async () => {
+    const meta = metadata(async () => tokenAnswer());
+    const f = flow([
+      Response.json({ status: 'pending', interval: 5 }, { status: 202 }),
+      Response.json(authorized),
+    ]);
+    f.deps.guestToken = (origin, signal) => fetchGuestToken(meta, origin, signal);
+    expect((await f.run()).api_key).toBe(apiKey);
+    expect(meta).toHaveBeenCalledTimes(1);
+    const [url, init] = meta.mock.calls[0]!;
+    expect(String(url)).toBe(GUEST_TOKEN_URL);
+    expect(new Headers(init?.headers).get('mandala-metadata')).toBe('true');
+    expect(init).toMatchObject({ method: 'GET', credentials: 'omit', redirect: 'error' });
+    const calls = f.fetch.mock.calls;
+    expect(calls).toHaveLength(3);
+    expect(String(calls[0]![0])).toMatch(/\/device\/start$/);
+    expect(authorizationOf(calls[0]![1])).toBe(`Bearer ${guest}`);
+    for (const [pollUrl, pollInit] of calls.slice(1)) {
+      expect(String(pollUrl)).toMatch(/\/device\/poll$/);
+      expect(authorizationOf(pollInit)).toBeNull();
+      expect(String(pollInit?.body)).not.toContain(guest);
+    }
+    expect(f.secrets).toContain(guest);
+    expect(f.messages.join('\n')).not.toContain(guest);
+  });
+
+  it('starts without a token when the metadata address is unreachable', async () => {
+    const meta = metadata(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const f = flow();
+    f.deps.guestToken = (origin, signal) => fetchGuestToken(meta, origin, signal);
+    expect((await f.run()).api_key).toBe(apiKey);
+    expect(meta).toHaveBeenCalledTimes(1);
+    for (const [, init] of f.fetch.mock.calls) expect(authorizationOf(init)).toBeNull();
+  });
+
+  it('gives up on a slow metadata address after the timeout and starts without a token', async () => {
+    let aborted = false;
+    const meta = vi.fn<typeof globalThis.fetch>(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init!.signal!.addEventListener('abort', () => {
+            aborted = true;
+            reject(init!.signal!.reason);
+          });
+        }),
+    );
+    const f = flow();
+    f.deps.guestToken = (origin, signal) => fetchGuestToken(meta, origin, signal, 50);
+    vi.useFakeTimers();
+    const login = f.run();
+    await vi.advanceTimersByTimeAsync(49);
+    expect(aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(aborted).toBe(true);
+    expect((await login).api_key).toBe(apiKey);
+    for (const [, init] of f.fetch.mock.calls) expect(authorizationOf(init)).toBeNull();
+  });
+
+  it('times out at the default bound', async () => {
+    vi.useFakeTimers();
+    const meta = vi.fn<typeof globalThis.fetch>(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason));
+        }),
+    );
+    let settled = false;
+    const result = fetchGuestToken(
+      meta,
+      'https://alpha.example.test',
+      new AbortController().signal,
+    );
+    void result.finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toBeUndefined();
+  });
+
+  for (const [label, answer] of [
+    [
+      'a refusal',
+      async () => Response.json({ error: 'Guest token request refused.' }, { status: 403 }),
+    ],
+    ['a non-JSON answer', async () => new Response(guest, { status: 200 })],
+    ['a malformed token', async () => tokenAnswer({ token: 'mgt_short' })],
+    ['a token without an API base', async () => tokenAnswer({ api_base: undefined })],
+    [
+      'a token for another origin',
+      async () => tokenAnswer({ api_base: 'https://other.example.test/api/v1' }),
+    ],
+  ] as Array<[string, () => Promise<Response>]>)
+    it(`starts without a token after ${label}`, async () => {
+      const f = flow();
+      f.deps.guestToken = (origin, signal) => fetchGuestToken(metadata(answer), origin, signal);
+      expect((await f.run()).api_key).toBe(apiKey);
+      for (const [, init] of f.fetch.mock.calls) expect(authorizationOf(init)).toBeNull();
+      expect(f.secrets).not.toContain(guest);
+    });
+
+  it('starts without a token when the hook throws or answers something that is not a guest token', async () => {
+    for (const hook of [
+      async () => {
+        throw new Error('boom');
+      },
+      async () => 'not-a-guest-token',
+    ]) {
+      const f = flow();
+      f.deps.guestToken = hook;
+      expect((await f.run()).api_key).toBe(apiKey);
+      for (const [, init] of f.fetch.mock.calls) expect(authorizationOf(init)).toBeNull();
+    }
+  });
+
+  it('mandala login sends the guest token on start and never prints it', async () => {
+    const meta = metadata(async () => tokenAnswer());
+    const f = flow();
+    let out = '';
+    let err = '';
+    const code = await main(['login', '--base-url', base, '--json'], {
+      env: {},
+      stdin: Readable.from([]),
+      stdout: {
+        write: ((s: unknown) => {
+          out += s;
+          return true;
+        }) as NodeJS.WritableStream['write'],
+      },
+      stderr: {
+        write: ((s: unknown) => {
+          err += s;
+          return true;
+        }) as NodeJS.WritableStream['write'],
+      },
+      createClient: () => {
+        throw new Error('login must not create an authenticated client');
+      },
+      login: {
+        fetch: f.fetch,
+        now: f.deps.now,
+        sleep: f.deps.sleep,
+        openBrowser: async () => false,
+        guestToken: (origin, signal) => fetchGuestToken(meta, origin, signal),
+      },
+    });
+    expect(code).toBe(0);
+    expect(authorizationOf(f.fetch.mock.calls[0]![1])).toBe(`Bearer ${guest}`);
+    expect(authorizationOf(f.fetch.mock.calls[1]![1])).toBeNull();
+    expect(out + err).not.toContain(guest);
+    expect(JSON.stringify(readCredentials())).not.toContain(guest);
   });
 });
 

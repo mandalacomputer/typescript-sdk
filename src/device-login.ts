@@ -58,7 +58,71 @@ export type DeviceLoginDependencies = {
   prompt: (value: DevicePrompt) => Promise<void>;
   registerSecret: (secret: string) => void;
   diagnostic: (message: string) => void;
+  /**
+   * The computer's guest identity token for `origin`, when this runs inside a
+   * Mandala computer, or `undefined`. Sent only on the start request, so a
+   * start from inside a computer is counted against that computer alone.
+   * Omitted: no token is sent.
+   */
+  guestToken?: (origin: string, signal: AbortSignal) => Promise<string | undefined>;
 };
+
+/** Where a program inside a Mandala computer fetches its guest identity token. */
+export const GUEST_TOKEN_URL = 'http://10.100.0.1:17842/identity/token';
+/** How long a login waits for a guest identity token before going on without one. */
+export const GUEST_TOKEN_TIMEOUT_MS = 1500;
+const guestTokenFormat = /^mgt_[0-9a-f]{48}$/;
+
+/**
+ * Fetch this computer's guest identity token, for a device login start at
+ * `origin`. Answers `undefined` on any failure (not inside a computer, a
+ * timeout, a refusal or a malformed answer), and also when the token is for
+ * another API origin, so it is never sent anywhere but where it works.
+ */
+export async function fetchGuestToken(
+  fetch: typeof globalThis.fetch,
+  origin: string,
+  signal: AbortSignal,
+  timeoutMs: number = GUEST_TOKEN_TIMEOUT_MS,
+): Promise<string | undefined> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const abort = () => controller.abort(signal.reason);
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  try {
+    const response = await raceAbort(
+      fetch(GUEST_TOKEN_URL, {
+        method: 'GET',
+        headers: { 'Mandala-Metadata': 'true', Accept: 'application/json' },
+        credentials: 'omit',
+        redirect: 'error',
+        signal: controller.signal,
+      }),
+      controller.signal,
+    );
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    const data = await readResponse(response, controller.signal);
+    if (
+      !object(data) ||
+      typeof data.token !== 'string' ||
+      !guestTokenFormat.test(data.token) ||
+      typeof data.api_base !== 'string' ||
+      !URL.canParse(data.api_base) ||
+      new URL(data.api_base).origin !== origin
+    )
+      return undefined;
+    return data.token;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
 
 function deviceRetryAfterSeconds(header: string | null, wallNow: () => number): number {
   if (!header) return 0;
@@ -162,6 +226,20 @@ export async function deviceLogin(
     );
   const { signal } = options;
   signal.throwIfAborted();
+  // Inside a computer, its guest identity token puts this start on that
+  // computer's own allowance rather than the one its neighbours share. Best
+  // effort: any failure starts without it. Sent on the start request only.
+  let guestToken: string | undefined;
+  if (deps.guestToken) {
+    try {
+      guestToken = await deps.guestToken(origin, signal);
+    } catch {
+      guestToken = undefined;
+    }
+    signal.throwIfAborted();
+    if (guestToken !== undefined && !guestTokenFormat.test(guestToken)) guestToken = undefined;
+    if (guestToken !== undefined) deps.registerSecret(guestToken);
+  }
   const deadline = deps.now() + 600_000;
   let secret: string | undefined;
   let collecting = false;
@@ -171,6 +249,7 @@ export async function deviceLogin(
     endpoint: 'start' | 'poll',
     body: object,
     cleanup = false,
+    bearer?: string,
   ): Promise<{ status: number; data: unknown; retryAfter: number }> {
     const controller = new AbortController();
     const remaining = cleanup ? 2000 : Math.min(10_000, deadline - deps.now());
@@ -195,7 +274,11 @@ export async function deviceLogin(
       const response = await raceAbort(
         deps.fetch(`${origin}/api/auth/device/${endpoint}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            ...(bearer === undefined ? {} : { Authorization: `Bearer ${bearer}` }),
+          },
           body: JSON.stringify(body),
           credentials: 'omit',
           redirect: 'error',
@@ -274,6 +357,8 @@ export async function deviceLogin(
             scope: 'workspace',
             workspace_name: workspace,
           },
+      false,
+      guestToken,
     );
     const d = start.data;
     if (object(d) && typeof d.device_code === 'string') deps.registerSecret(d.device_code);

@@ -18,6 +18,12 @@ This is the summary you read to decide whether to upgrade.
   `restart()`. The `suspend()` docs now say which 409s clear by waiting (only
   `contention`) and describe the 503 refused for lack of disk space.
 - `CreditLotKind` names `trial_grant`, the free trial's AI credit grant.
+- `mandala login` run inside a Mandala computer sends that computer's guest
+  identity token on the device-login start request, so the start counts
+  against the computer's own allowance instead of one it shares with other
+  computers. It waits at most 1.5 seconds for the token, sends it only to the
+  origin it was issued for and never on polling, and starts without it on any
+  failure.
 
 ### Fixed
 
