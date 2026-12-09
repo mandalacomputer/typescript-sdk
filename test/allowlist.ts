@@ -49,6 +49,8 @@ export const ALLOWED: ReadonlySet<string> = new Set(
       // The account's policy switches: everyone reads them, owners change them.
       ['GET', 'account/policy'],
       ['PATCH', 'account/policy'],
+      ['GET', 'account/audit'],
+      ['GET', 'account/audit/export'],
 
       ['GET', 'computers'],
       ['POST', 'computers'],
@@ -239,6 +241,11 @@ export const UNIMPLEMENTED: ReadonlySet<string> = new Set([
   // send the request directly until a release wraps them.
   'GET account/policy',
   'PATCH account/policy',
+  // The account's audit log (platform OPL-7136): owner-only reads of who did
+  // what on the account, and its CSV or JSON Lines export. Not wrapped yet;
+  // reachable with a plain authenticated GET.
+  'GET account/audit',
+  'GET account/audit/export',
 ]);
 
 /**
@@ -305,6 +312,30 @@ export const PARAMETERS: ReadonlyMap<string, readonly string[]> = new Map([
   [
     'PATCH account/policy',
     ['body:disable_agent', 'body:disable_snapshot_schedules', 'body:require_mfa'],
+  ],
+  [
+    'GET account/audit',
+    [
+      'query:action',
+      'query:actor',
+      'query:cursor',
+      'query:from',
+      'query:limit',
+      'query:target',
+      'query:to',
+    ],
+  ],
+  [
+    'GET account/audit/export',
+    [
+      'query:action',
+      'query:actor',
+      'query:cursor',
+      'query:format',
+      'query:from',
+      'query:target',
+      'query:to',
+    ],
   ],
 
   ['GET computers', ['query:allow_partial', 'query:state', 'query:workspace_id']],
