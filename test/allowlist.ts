@@ -46,6 +46,9 @@ export const ALLOWED: ReadonlySet<string> = new Set(
       ['GET', 'builds/:id/events'],
       ['GET', 'sizes'],
       ['GET', 'account'],
+      // The account's policy switches: everyone reads them, owners change them.
+      ['GET', 'account/policy'],
+      ['PATCH', 'account/policy'],
 
       ['GET', 'computers'],
       ['POST', 'computers'],
@@ -231,6 +234,11 @@ export const UNIMPLEMENTED: ReadonlySet<string> = new Set([
   // here, and a second, worse OpenAI client inside this SDK would be a
   // maintenance obligation with no user.
   'POST chat/completions',
+  // The account's policy switches, new on the platform. Not wrapped yet: an
+  // owner sets them in the dashboard, and a caller who needs them from code can
+  // send the request directly until a release wraps them.
+  'GET account/policy',
+  'PATCH account/policy',
 ]);
 
 /**
@@ -293,6 +301,8 @@ export const PARAMETERS: ReadonlyMap<string, readonly string[]> = new Map([
   ['GET builds/:id/events', []],
   ['GET sizes', []],
   ['GET account', []],
+  ['GET account/policy', []],
+  ['PATCH account/policy', ['body:disable_agent', 'body:disable_snapshot_schedules']],
 
   ['GET computers', ['query:allow_partial', 'query:state', 'query:workspace_id']],
   [
