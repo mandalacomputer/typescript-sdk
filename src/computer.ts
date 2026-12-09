@@ -1545,6 +1545,27 @@ export class Computer {
   }
 
   /**
+   * Whether this computer's disk is stored on encrypted storage: `true` when
+   * the host holding it has verified that everything it stores computer disks
+   * on is encrypted at rest, `false` when it is not or does not report it.
+   *
+   * `undefined` when the platform could not say: the computer's host could not
+   * be asked, the response was written before the computer was read back, or
+   * the platform predates the field. Never folded into `false`.
+   *
+   * Read-only. Encryption at rest protects a disk on powered-off or removed
+   * drives, not from the running host.
+   */
+  get diskEncrypted(): boolean | undefined {
+    const v = this.#data.disk_encrypted;
+    if (v === undefined || v === null) return undefined;
+    if (typeof v !== 'boolean') {
+      throw new MandalaError(`expected ${this.id}'s disk_encrypted to be a boolean`);
+    }
+    return v;
+  }
+
+  /**
    * Whether this running computer's browsers are still waiting for its
    * {@link browserProxy} — just after a create, a start or a change — or its
    * guest still holds the files of one just removed.
