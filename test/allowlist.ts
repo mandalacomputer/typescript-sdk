@@ -302,7 +302,10 @@ export const PARAMETERS: ReadonlyMap<string, readonly string[]> = new Map([
   ['GET sizes', []],
   ['GET account', []],
   ['GET account/policy', []],
-  ['PATCH account/policy', ['body:disable_agent', 'body:disable_snapshot_schedules']],
+  [
+    'PATCH account/policy',
+    ['body:disable_agent', 'body:disable_snapshot_schedules', 'body:require_mfa'],
+  ],
 
   ['GET computers', ['query:allow_partial', 'query:state', 'query:workspace_id']],
   [
