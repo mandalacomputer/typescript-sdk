@@ -214,6 +214,10 @@ export {
 export type { ExecutionMetadata, ExecutionOutput, ExecutionOutputOptions } from './executions.js';
 export type {
   AccountCapabilities,
+  AccountClosure,
+  AccountClosureCancelled,
+  AccountClosureRenewal,
+  AccountClosureStatus,
   AccountCompleteness,
   AccountLimits,
   AccountPerComputer,

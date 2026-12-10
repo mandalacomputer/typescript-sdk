@@ -83,6 +83,8 @@ import {
   ValidationError,
 } from './errors.js';
 import {
+  type AccountClosure,
+  type AccountClosureCancelled,
   type AccountQuota,
   type AgentArgs,
   type AgentScheduleUpdate,
@@ -704,6 +706,55 @@ const publicWebhook = (value: { raw: Record<string, unknown> }, secret?: string)
   const { secret: _secret, ...data } = value.raw;
   return secret === undefined ? data : { ...data, secret };
 };
+
+/** `closure get`: where the account's closure stands, in words, one line each. */
+function closureLines(c: AccountClosure): string[] {
+  if (c.status === 'none')
+    return ['Account closure: none. The account is not scheduled to be closed.'];
+  const requested = `Requested: ${c.requestedAt ?? 'time not reported'}${c.requestedBy ? ` by ${c.requestedBy}` : ''}`;
+  const deletion = `Deletion: ${c.purgeAt ?? 'time not reported'}`;
+  if (c.status === 'scheduled')
+    return [
+      'Account closure: scheduled. The account and everything in it will be deleted unless an owner cancels first.',
+      requested,
+      deletion,
+      c.cancellable
+        ? 'Cancel: mandala closure cancel, or the dashboard, until the deletion starts.'
+        : 'Cancel: not possible now.',
+    ];
+  if (c.status === 'in_progress')
+    return [
+      'Account closure: in progress. The deletion has started and cannot be cancelled.',
+      requested,
+      deletion,
+    ];
+  // A status this CLI does not know is shown as sent, never as "none".
+  return [
+    `Account closure: ${c.status}`,
+    requested,
+    deletion,
+    `Cancel: ${c.cancellable ? 'mandala closure cancel, or the dashboard' : 'not possible now'}.`,
+  ];
+}
+
+/** `closure cancel`: what was done, and what became of the subscription's renewal. */
+function closureCancelledLines(c: AccountClosureCancelled): string[] {
+  const renewal: Record<string, string> = {
+    restored: 'Subscription: renewal is back on. The closure request had stopped it.',
+    pending:
+      'Subscription: renewal is being turned back on. The Billing page shows when it is done.',
+    ended:
+      'Subscription: it ended while the closure was scheduled, so there was no renewal to turn back on. Choose a plan to continue.',
+    unchanged:
+      'Subscription: unchanged. The closure request had not changed renewal, so billing is as it was.',
+  };
+  return [
+    'Closure cancelled. The account is kept, and nothing in it was deleted.',
+    Object.hasOwn(renewal, c.renewal)
+      ? (renewal[c.renewal] as string)
+      : `Subscription renewal: ${c.renewal}`,
+  ];
+}
 
 function accountText(q: AccountQuota): string {
   const amount = (value: number | null) => (value === null ? 'unknown' : String(value));
@@ -1738,6 +1789,29 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
       }
       case 'whoami':
         return await whoamiCommand(client, io, output, signal);
+      case 'closure get': {
+        const closure = await client.account.closure(call);
+        const { raw: _raw, ...data } = closure;
+        if (json) return output.result(snakeKeys(data));
+        // Each line escaped on its own: an address holding a newline must not start one.
+        io.stdout.write(
+          `${closureLines(closure)
+            .map((line) => terminalSafe(line))
+            .join('\n')}\n`,
+        );
+        return 0;
+      }
+      case 'closure cancel': {
+        const cancelled = await client.account.cancelClosure(call);
+        const { raw: _raw, ...data } = cancelled;
+        if (json) return output.result(snakeKeys(data));
+        io.stdout.write(
+          `${closureCancelledLines(cancelled)
+            .map((line) => terminalSafe(line))
+            .join('\n')}\n`,
+        );
+        return 0;
+      }
       case 'api-keys list':
         return await apiKeysList(client, io, output, signal);
       case 'api-keys create':

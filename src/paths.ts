@@ -56,6 +56,10 @@ export const ACCOUNT = 'account';
 export const ACCOUNT_AUDIT = 'account/audit';
 /** The same entries as {@link ACCOUNT_AUDIT}, as CSV or JSON Lines. */
 export const ACCOUNT_AUDIT_EXPORT = 'account/audit/export';
+/** Whether the account is scheduled to be closed, and when. Owners only, with an account-wide credential. */
+export const ACCOUNT_CLOSURE = 'account/closure';
+/** Cancels a scheduled closure. Takes no body. Owners only, with an account-wide credential. */
+export const ACCOUNT_CLOSURE_CANCEL = 'account/closure/cancel';
 /**
  * How long automatic snapshots are kept — the plan's retention window.
  *

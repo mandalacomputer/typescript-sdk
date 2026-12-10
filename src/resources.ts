@@ -32,9 +32,12 @@ import {
   type PermissionDeniedError,
   suppressing,
   TimeoutError,
+  type UnavailableError,
   ValidationError,
 } from './errors.js';
 import type {
+  AccountClosure,
+  AccountClosureCancelled,
   AccountQuota,
   ApiKey,
   ApiKeyCreated,
@@ -79,6 +82,8 @@ import {
   isUnreachableStub,
   listRow,
   str,
+  toAccountClosure,
+  toAccountClosureCancelled,
   toAccountQuota,
   toApiKey,
   toApiKeyCreated,
@@ -2181,7 +2186,10 @@ export class Sizes {
   }
 }
 
-/** Instantaneous account-wide quota, and who the credential is. Historical metering is on {@link Usage}. */
+/**
+ * Instantaneous account-wide quota, who the credential is, and whether the
+ * account is scheduled to be closed. Historical metering is on {@link Usage}.
+ */
 export class Account {
   #t: Transport;
 
@@ -2215,6 +2223,59 @@ export class Account {
     const data = await this.#t.json('GET', P.WHOAMI, { signal: opts.signal });
     return toWhoami(data, 'GET', P.WHOAMI);
   }
+
+  /**
+   * Whether an owner has asked for the account to be closed, and when it will
+   * be deleted. `status` is `none` when it is not being closed.
+   *
+   * A closure is asked for in the dashboard, by an owner who signs in and
+   * proves who they are again. THERE IS NO CALL THAT ASKS FOR ONE, on purpose:
+   * an API key cannot start the deletion of an account. From the request the
+   * account has seven days, in which it works as usual except that nothing new
+   * can be bought for it, and any owner can cancel
+   * ({@link Account.cancelClosure}). At `purgeAt` everything in the account is
+   * deleted.
+   *
+   * OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is
+   * refused with {@link PermissionDeniedError}, and so is a key confined to a
+   * workspace or to computers, even an owner's. Where closing an account from
+   * the dashboard is not offered, this is a {@link NotFoundError} whose `code`
+   * is `ACCOUNT_CLOSURE_DISABLED`: no closure can be scheduled there.
+   */
+  async closure(opts: CallOptions = {}): Promise<AccountClosure> {
+    const data = await this.#t.json('GET', P.ACCOUNT_CLOSURE, { signal: opts.signal });
+    return toAccountClosure(data, 'GET', P.ACCOUNT_CLOSURE);
+  }
+
+  /**
+   * Cancel a scheduled closure, so the account is kept. Nothing in the
+   * account was deleted, and nothing is. Every owner is emailed that it was
+   * cancelled, and by whom, and the cancellation is recorded on the audit log.
+   *
+   * `renewal` in the answer says what became of the subscription's renewal:
+   * `restored` when the closure request had stopped it and it is back on,
+   * `pending` while it is being turned back on, `ended` when the subscription
+   * ended in the meantime (choose a plan to continue), `unchanged` when the
+   * request had not changed it.
+   *
+   * Owners only, with an account-wide credential, as {@link Account.closure}
+   * is. The refusals, told apart by the error's `code`:
+   * - {@link NotFoundError} `ACCOUNT_CLOSURE_NOT_REQUESTED`: the account is
+   *   not scheduled to be closed, so there is nothing to cancel.
+   * - {@link NotFoundError} `ACCOUNT_CLOSURE_DISABLED`: closing an account
+   *   from the dashboard is not offered here.
+   * - {@link ConflictError} `ACCOUNT_CLOSURE_IN_PROGRESS`: the deletion has
+   *   started and can no longer be cancelled. Waiting does not change that.
+   * - {@link UnavailableError} (503): the cancellation could not be recorded,
+   *   so nothing was changed and the closure is still scheduled. Send it again.
+   *
+   * It is not retried for you. After any other failure, read
+   * {@link Account.closure} before deciding the account is kept.
+   */
+  async cancelClosure(opts: CallOptions = {}): Promise<AccountClosureCancelled> {
+    const data = await this.#t.json('POST', P.ACCOUNT_CLOSURE_CANCEL, { signal: opts.signal });
+    return toAccountClosureCancelled(data, 'POST', P.ACCOUNT_CLOSURE_CANCEL);
+  }
 }
 
 /** One page of the audit log: filters, paging, and a signal to cancel the read. */
@@ -2226,9 +2287,14 @@ export type AuditLogExportOptions = P.AuditLogExportArgs & CallOptions;
 /**
  * The account's audit log: sign-ins, members, API keys and OAuth apps,
  * secrets, workspaces, webhooks, public URLs, computer lifecycle, snapshots,
- * schedules, plan changes, account policy changes, and every action Mandala
- * staff take on the account, newest first, kept for
+ * schedules, plan changes, account policy changes, an account closure being
+ * requested, cancelled or started, artifacts and retained results the
+ * platform removed early from a full store (`result.evicted`), and every
+ * action Mandala staff take on the account, newest first, kept for
  * {@link AuditLogPage.retentionDays} days.
+ *
+ * An entry the platform wrote on its own names no person: its actor's `type`
+ * is `system` and its `email` is `null`.
  *
  * OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is refused
  * with {@link PermissionDeniedError}, and so is a key confined to a workspace

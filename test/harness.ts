@@ -625,6 +625,34 @@ export const CREDITS = {
  * JSON it can address. A fixture holding the string would let a decoder that
  * forgot to expect an object pass.
  */
+/** `GET account/closure` for an account an owner has asked to close. */
+export const ACCOUNT_CLOSURE_SCHEDULED = {
+  status: 'scheduled',
+  requested_at: '2026-12-10T14:05:00.000Z',
+  requested_by: 'owner@example.com',
+  purge_at: '2026-12-17T14:05:00.000Z',
+  cancellable: true,
+};
+
+/** `GET account/closure` for an account that is not being closed. */
+export const ACCOUNT_CLOSURE_NONE = {
+  status: 'none',
+  requested_at: null,
+  requested_by: null,
+  purge_at: null,
+  cancellable: false,
+};
+
+/** What `POST account/closure/cancel` answers. */
+export const ACCOUNT_CLOSURE_CANCELLED = { ...ACCOUNT_CLOSURE_NONE, renewal: 'restored' };
+
+/** A refusal that carries the platform's machine-readable `code`. */
+export const codedError = (status: number, code: string, error: string): Response =>
+  new Response(JSON.stringify({ error, code }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+
 /** One audit log entry, as a page and a JSON Lines export carry it. */
 export const AUDIT_ENTRY = {
   id: 'aud_1042',
@@ -1355,6 +1383,10 @@ export const anyRoute: Responder = (call) => {
   if (path === '/usage') return json(USAGE);
   if (path === '/credits') return json(CREDITS);
   if (path === '/account/audit') return json(AUDIT_LOG_PAGE);
+  // The read and the cancel answer different shapes: only the cancel says
+  // what became of renewal.
+  if (path === '/account/closure') return json(ACCOUNT_CLOSURE_SCHEDULED);
+  if (path === '/account/closure/cancel') return json(ACCOUNT_CLOSURE_CANCELLED);
   if (path === '/account/audit/export') return auditLogExport(call.query.format);
   // The secret is on exactly two answers, and a mock that put it on every one
   // would let a decoder that read it off a GET pass. The delete is an ack, and

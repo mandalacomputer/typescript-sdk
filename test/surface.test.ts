@@ -621,6 +621,10 @@ async function exerciseEverything(client: Client): Promise<void> {
   await client.agentSchedules.delete(sch.id);
 
   await client.account.read();
+  // A pending closure (OPL-7187): the read, and the cancel. Neither takes a
+  // parameter or a body.
+  await client.account.closure();
+  await client.account.cancelClosure();
   // The audit log (OPL-7140): a bare page, then every filter and paging
   // parameter; the export in its default format, then every one it takes.
   await client.account.auditLog.list();

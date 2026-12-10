@@ -200,6 +200,14 @@ export const COMMANDS: readonly Command[] = [
     ],
   ),
   command(
+    'closure get',
+    "Read whether the account is scheduled to be closed, and when it would be deleted; needs an owner's account-wide key. A closure is asked for in the dashboard only: no command starts one",
+  ),
+  command(
+    'closure cancel',
+    "Cancel a scheduled account closure, so the account is kept, and say what became of the subscription's renewal; needs an owner's account-wide key",
+  ),
+  command(
     'computers list',
     'List computers with completeness status',
     [],

@@ -5720,6 +5720,127 @@ export function toLifecycleAck(d: unknown): LifecycleAck {
   };
 }
 
+// --- account closure ------------------------------------------------------
+
+/**
+ * Where an account's closure stands. `none`: the account is not being closed.
+ * `scheduled`: an owner asked for the account to be closed, and it will be
+ * deleted at `purgeAt` unless an owner cancels first. `in_progress`: the
+ * deletion has started and cannot be cancelled. An open set: treat a value
+ * you do not know as "being closed", never as `none`.
+ */
+export type AccountClosureStatus = 'none' | 'scheduled' | 'in_progress' | (string & {});
+
+/**
+ * What became of the subscription's renewal when a closure was cancelled.
+ * `restored`: the closure request had stopped it, and it is back on.
+ * `pending`: it is being turned back on and the platform keeps trying; the
+ * Billing page shows when it is done. `ended`: the subscription ended while
+ * the closure was scheduled, so there was nothing to turn back on; choose a
+ * plan to continue. `unchanged`: the request had not changed renewal (no
+ * subscription, or one that was already set to end). An open set.
+ */
+export type AccountClosureRenewal = 'restored' | 'pending' | 'ended' | 'unchanged' | (string & {});
+
+/** Whether the account is scheduled to be closed, and when: {@link Account.closure}. */
+export type AccountClosure = {
+  status: AccountClosureStatus;
+  /** When the closure was asked for, RFC 3339 UTC; `null` when `status` is `none`. */
+  requestedAt: string | null;
+  /** The email address of the owner who asked for it; `null` when `status` is `none`. */
+  requestedBy: string | null;
+  /**
+   * When the account and everything in it will be deleted, RFC 3339 UTC:
+   * seven days after the request. It can move later, never earlier. `null`
+   * when `status` is `none`.
+   */
+  purgeAt: string | null;
+  /** Whether {@link Account.cancelClosure} would cancel it now: `true` only while `scheduled`. */
+  cancellable: boolean;
+  raw: Record<string, unknown>;
+};
+
+/** What {@link Account.cancelClosure} answers: the account is no longer being closed. */
+export type AccountClosureCancelled = AccountClosure & {
+  /** Always `none`: an answer that said anything else is refused, not returned. */
+  status: 'none';
+  /** What became of the subscription's renewal. */
+  renewal: AccountClosureRenewal;
+};
+
+/**
+ * Decode the account's closure, refusing rather than guessing.
+ *
+ * Strict on every documented field, the way the audit log is read: a caller
+ * acts on this to decide whether an account is about to be deleted, and a
+ * field this SDK could not read handed back as `none` or `null` would be a
+ * fact nobody stated. Unknown extra fields are kept in `raw`.
+ */
+export function toAccountClosure(value: unknown, method: string, path: string): AccountClosure {
+  const refuse = (field: string, expected: string): never => {
+    throw new MandalaError(
+      `expected the account closure from ${method} ${path}: ${field} must be ${expected}`,
+    );
+  };
+  if (!isRecord(value)) return refuse('the response', 'an object');
+  const d = value;
+  const instant = (v: unknown, field: string): string | null => {
+    if (v === null) return null;
+    const at = typeof v === 'string' ? new Date(v) : undefined;
+    if (
+      typeof v !== 'string' ||
+      at === undefined ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(v) ||
+      !Number.isFinite(at.getTime()) ||
+      at.toISOString().slice(0, 19) !== v.slice(0, 19)
+    )
+      return refuse(field, 'null or an RFC 3339 UTC timestamp');
+    return v;
+  };
+  if (typeof d.status !== 'string' || !d.status) refuse('status', 'a nonempty string');
+  const by = d.requested_by;
+  if (by !== null && typeof by !== 'string') refuse('requested_by', 'null or a string');
+  if (typeof d.cancellable !== 'boolean') refuse('cancellable', 'a boolean');
+  return {
+    status: d.status as string,
+    requestedAt: instant(d.requested_at, 'requested_at'),
+    requestedBy: by as string | null,
+    purgeAt: instant(d.purge_at, 'purge_at'),
+    cancellable: d.cancellable as boolean,
+    raw: { ...d },
+  };
+}
+
+/**
+ * Decode the answer to a cancellation. It is believed only when it says the
+ * account is no longer being closed (`status` `none`) and what became of
+ * renewal: an answer this SDK cannot read is an error that tells the caller
+ * to read the closure, never a cancellation reported on a guess.
+ */
+export function toAccountClosureCancelled(
+  value: unknown,
+  method: string,
+  path: string,
+): AccountClosureCancelled {
+  const unread = (field: string, expected: string): never => {
+    throw new MandalaError(
+      `expected the cancelled closure from ${method} ${path}: ${field} must be ${expected}. Read the closure to see where it stands`,
+    );
+  };
+  let closure: AccountClosure;
+  try {
+    closure = toAccountClosure(value, method, path);
+  } catch (cause) {
+    throw new MandalaError(`${(cause as Error).message}. Read the closure to see where it stands`, {
+      cause,
+    });
+  }
+  if (closure.status !== 'none') unread('status', '"none"');
+  const renewal = closure.raw.renewal;
+  if (typeof renewal !== 'string' || !renewal) unread('renewal', 'a nonempty string');
+  return { ...closure, status: 'none', renewal: renewal as string };
+}
+
 // --- audit log ------------------------------------------------------------
 
 /** Who an audit entry's actor is. An open set: treat one you do not know as opaque. */
@@ -5742,7 +5863,11 @@ export type AuditVia =
  */
 export type AuditResult = 'ok' | 'refused' | 'failed' | 'unknown' | (string & {});
 
-/** Who did it, as the platform saw them at the time. */
+/**
+ * Who did it, as the platform saw them at the time. Not always a person: an
+ * entry the platform wrote on its own (a `result.evicted`, an
+ * `account.closure_started`) has `type` `system` and no email.
+ */
 export type AuditActor = {
   /** `user` (a person on the account), `operator` (Mandala staff) or `system` (the platform itself). */
   type: AuditActorType;
@@ -5767,9 +5892,12 @@ export type AuditEntry = {
   id: string;
   /** When it happened, RFC 3339 UTC. */
   time: string;
-  /** `object.verb`, such as `computer.start` or `member.role_changed`. An open set. */
+  /** `object.verb`, such as `computer.start`, `member.role_changed` or `result.evicted`. An open set. */
   action: string;
-  /** What it was done to (a computer, snapshot, key, secret, workspace or member), or `null`. */
+  /**
+   * What it was done to (a computer, snapshot, key, secret, workspace or member, or the name of
+   * a policy switch), or `null` when the entry is about the account as a whole.
+   */
   target: string | null;
   result: AuditResult;
   actor: AuditActor;

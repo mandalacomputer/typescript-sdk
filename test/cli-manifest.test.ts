@@ -25,6 +25,8 @@ const expectedCommands = [
   'usage',
   'billing',
   'credits',
+  'closure get',
+  'closure cancel',
   'computers list',
   'computers create',
   'computers get',
