@@ -9,6 +9,8 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-10
+
 ### Added
 
 - `client.account.closure()` and `client.account.cancelClosure()`: whether an
@@ -2178,7 +2180,8 @@ No effect on the published surface, listed because it is most of the window.
 - Several parser fixes landed before that scanner was retired, each ported
   to and from the MCP server's byte-identical copy.
 
-[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.28.0...v0.28.1
