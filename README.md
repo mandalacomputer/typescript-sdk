@@ -3707,13 +3707,14 @@ confined to a workspace or to computers is refused with
 `UnavailableError` (503), never an empty page.
 
 ```ts
+// The filters are fixed once: a cursor belongs to the filters it came back with.
+const filters = {
+  from: new Date(Date.now() - 7 * 86_400_000),
+  action: 'computer.*', // exact, or a prefix ending in `.*`
+};
 let cursor: string | undefined;
 do {
-  const page = await client.account.auditLog.list({
-    from: new Date(Date.now() - 7 * 86_400_000),
-    action: 'computer.*', // exact, or a prefix ending in `.*`
-    cursor,
-  });
+  const page = await client.account.auditLog.list({ ...filters, cursor });
   if (!page.complete) console.warn('entries are known to be missing:', page.gaps);
   for (const e of page.entries) {
     console.log(e.time, e.actor.email ?? e.actor.id, e.action, e.target, e.result);

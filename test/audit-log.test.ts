@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   AuditLog,
@@ -331,5 +332,19 @@ describe('client.account.auditLog.export', () => {
   it('maps a 403 to PermissionDeniedError', async () => {
     const { client } = answering(() => errorJson(403, 'Owners only.'));
     await expect(client.account.auditLog.export()).rejects.toBeInstanceOf(PermissionDeniedError);
+  });
+});
+
+describe('the README audit log example', () => {
+  // Review round 1: the example computed `from` inside the paging loop, so
+  // each page asked about a later window than the cursor belonged to and
+  // entries near the boundary were silently skipped.
+  it('fixes the filters before the loop and sends the same ones with every cursor', () => {
+    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+    const section = readme.slice(readme.indexOf('### Audit log'));
+    const example = section.slice(section.indexOf('```ts'), section.indexOf('```\n', 6));
+    const loop = example.slice(example.indexOf('do {'));
+    expect(loop).toContain('list({ ...filters, cursor })');
+    expect(loop).not.toMatch(/new Date|Date\.now/);
   });
 });
