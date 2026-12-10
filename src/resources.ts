@@ -2226,8 +2226,9 @@ export type AuditLogExportOptions = P.AuditLogExportArgs & CallOptions;
 /**
  * The account's audit log: sign-ins, members, API keys and OAuth apps,
  * secrets, workspaces, webhooks, public URLs, computer lifecycle, snapshots,
- * schedules, plan changes, and every action Mandala staff take on the account,
- * newest first, kept for {@link AuditLogPage.retentionDays} days.
+ * schedules, plan changes, account policy changes, and every action Mandala
+ * staff take on the account, newest first, kept for
+ * {@link AuditLogPage.retentionDays} days.
  *
  * OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is refused
  * with {@link PermissionDeniedError}, and so is a key confined to a workspace
