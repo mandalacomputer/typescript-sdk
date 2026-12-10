@@ -1430,7 +1430,12 @@ export class Transport {
   }
 
   /** For the routes whose body is not JSON: the screenshot and the file download. */
-  async bytes(method: string, path: string, opts: RequestOptions = {}): Promise<Bytes> {
+  async bytes(
+    method: string,
+    path: string,
+    opts: RequestOptions = {},
+    responseHeaders?: (headers: Headers) => void,
+  ): Promise<Bytes> {
     return this.#exchange(method, path, opts, async (sent) => {
       const buffer = await this.#readBody(
         () => finiteBytes(sent.resp, sent.signal),
@@ -1439,6 +1444,7 @@ export class Transport {
         sent,
         opts.signal,
       );
+      responseHeaders?.(sent.resp.headers);
       const acceptRanges = sent.resp.headers.get('accept-ranges');
       return {
         bytes: new Uint8Array(buffer),

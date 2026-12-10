@@ -52,6 +52,10 @@ export const USAGE = 'usage';
 export const CREDITS = 'credits';
 /** Instantaneous account-wide quota, including for workspace-scoped keys. */
 export const ACCOUNT = 'account';
+/** The account's audit log, one page at a time. Owners only, with an account-wide credential. */
+export const ACCOUNT_AUDIT = 'account/audit';
+/** The same entries as {@link ACCOUNT_AUDIT}, as CSV or JSON Lines. */
+export const ACCOUNT_AUDIT_EXPORT = 'account/audit/export';
 /**
  * How long automatic snapshots are kept — the plan's retention window.
  *
@@ -2975,6 +2979,126 @@ export function creditsQuery(args: CreditsArgs = {}): Query | undefined {
       );
     }
     q.limit = args.limit;
+  }
+  return Object.keys(q).length ? q : undefined;
+}
+
+// --- audit log ------------------------------------------------------------
+
+/** The most entries one audit log page holds; the platform's default is 50. */
+export const AUDIT_LOG_PAGE_MAX = 200;
+
+/** The export formats the platform writes: CSV (its default) or JSON Lines. */
+export const AUDIT_LOG_EXPORT_FORMATS = ['csv', 'jsonl'] as const;
+export type AuditLogExportFormat = (typeof AUDIT_LOG_EXPORT_FORMATS)[number];
+
+/** Which audit log entries to read. Every filter is optional and they combine. */
+export type AuditLogFilters = {
+  /** Only entries at or after this time: a `Date`, an RFC 3339 timestamp with a zone, or a `YYYY-MM-DD` date. */
+  from?: Date | string;
+  /** Only entries before this time, in the same forms as `from`. */
+  to?: Date | string;
+  /** Who acted: a user id, an email address, an API key id, or a staff member's `op_…` label. */
+  actor?: string;
+  /** An exact action such as `computer.start`, or a prefix ending in `.*` such as `computer.*`. */
+  action?: string;
+  /** An exact target, for example a computer id. */
+  target?: string;
+  /**
+   * Where to carry on from: the `nextCursor` of the previous page (or export).
+   * A cursor belongs to the filters it was returned with; send the same ones.
+   */
+  cursor?: string;
+};
+
+/** One page of the audit log. */
+export type AuditLogListArgs = AuditLogFilters & {
+  /** Entries per page, 1 to {@link AUDIT_LOG_PAGE_MAX}. The platform's default is 50. */
+  limit?: number;
+};
+
+/** One export of the audit log. */
+export type AuditLogExportArgs = AuditLogFilters & {
+  /** `csv` (the platform's default) or `jsonl`, one entry as JSON per line. */
+  format?: AuditLogExportFormat;
+};
+
+const AUDIT_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A bound of the audit window: what {@link usageStamp} takes, or a calendar date. */
+function auditStamp(v: unknown, what: string): string {
+  if (typeof v === 'string' && AUDIT_DATE.test(v) && Number.isFinite(Date.parse(v))) return v;
+  if (!(v instanceof Date) && typeof v !== 'string') {
+    throw new ValidationError(`${what} must be a Date or a string (got ${typeof v})`);
+  }
+  return usageStamp(v, what);
+}
+
+/** `actor`, `action` and `target`: 1 to 254 printable characters, as the platform takes them. */
+function auditFilter(v: unknown, what: string): string {
+  const s = requireString(v, what);
+  // Counted in UTF-16 code units, which is how the platform counts them too.
+  const control = [...s].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || code === 0x7f;
+  });
+  if (!s || s.length > 254 || control) {
+    throw new ValidationError(`${what} must be 1 to 254 printable characters`);
+  }
+  return s;
+}
+
+/**
+ * The query for `GET account/audit` or its export, refused here rather than by
+ * a 400 where the mistake is knowable without the round trip. Undefined when
+ * nothing is given, so the default read builds a bare URL.
+ */
+export function auditLogQuery(
+  args: AuditLogListArgs | AuditLogExportArgs = {},
+  exporting = false,
+): Query | undefined {
+  if (!isRecord(args)) throw new ValidationError(`options must be an object (got ${typeof args})`);
+  const a = args as Record<string, unknown>;
+  const q: Query = {};
+  if (a.from !== undefined) q.from = auditStamp(a.from, 'from');
+  if (a.to !== undefined) q.to = auditStamp(a.to, 'to');
+  for (const key of ['actor', 'action', 'target'] as const) {
+    if (a[key] !== undefined) q[key] = auditFilter(a[key], key);
+  }
+  if (a.cursor !== undefined) {
+    const c = requireString(a.cursor, 'cursor');
+    if (!c)
+      throw new ValidationError('cursor must be the nextCursor of the page before, not empty');
+    q.cursor = c;
+  }
+  if (exporting) {
+    if (a.limit !== undefined) {
+      throw new ValidationError(
+        'an export takes no limit: it answers up to 10,000 entries and a nextCursor for the rest',
+      );
+    }
+    if (a.format !== undefined) {
+      if (!(AUDIT_LOG_EXPORT_FORMATS as readonly unknown[]).includes(a.format)) {
+        throw new ValidationError(`format must be csv or jsonl (got ${JSON.stringify(a.format)})`);
+      }
+      q.format = a.format as string;
+    }
+  } else {
+    if (a.format !== undefined) {
+      throw new ValidationError('format is for an export; a page is always JSON');
+    }
+    if (a.limit !== undefined) {
+      if (
+        !Number.isInteger(a.limit) ||
+        (a.limit as number) < 1 ||
+        (a.limit as number) > AUDIT_LOG_PAGE_MAX
+      ) {
+        throw new ValidationError(
+          `limit must be a whole number from 1 to ${AUDIT_LOG_PAGE_MAX} (got ${String(a.limit)})`,
+        );
+      }
+      q.limit = a.limit as number;
+    }
   }
   return Object.keys(q).length ? q : undefined;
 }

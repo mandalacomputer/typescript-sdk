@@ -5719,3 +5719,208 @@ export function toLifecycleAck(d: unknown): LifecycleAck {
     raw: isRecord(d) ? { ...d } : {},
   };
 }
+
+// --- audit log ------------------------------------------------------------
+
+/** Who an audit entry's actor is. An open set: treat one you do not know as opaque. */
+export type AuditActorType = 'user' | 'operator' | 'system' | (string & {});
+
+/** How the actor's request was authenticated. An open set. */
+export type AuditVia =
+  | 'session'
+  | 'api-key'
+  | 'oauth'
+  | 'support-session'
+  | 'operator-console'
+  | 'system'
+  | (string & {});
+
+/**
+ * How the action ended. `refused`: the platform said no (a role, a plan, a
+ * 4xx). `unknown`: the answer was lost or a fault followed, so the action may
+ * or may not have taken effect.
+ */
+export type AuditResult = 'ok' | 'refused' | 'failed' | 'unknown' | (string & {});
+
+/** Who did it, as the platform saw them at the time. */
+export type AuditActor = {
+  /** `user` (a person on the account), `operator` (Mandala staff) or `system` (the platform itself). */
+  type: AuditActorType;
+  /** The user id for a person; a stable `op_…` label for Mandala staff; what the platform is for `system`. */
+  id: string;
+  /** The person's email address at the time; `null` for staff and the platform. */
+  email: string | null;
+  /** Their role on the account at the time (owner, member, viewer), or the staff role. */
+  role: string | null;
+  via: AuditVia;
+  /** The API key (or guest token) id the request carried, never the key itself. */
+  keyId: string | null;
+  /** The `op_…` label of the staff member behind an operator action or a support session. */
+  operator: string | null;
+  /** The address the request came from, when it was known. */
+  ip: string | null;
+};
+
+/** One entry of the account's audit log. Never content: no command, typed text, file, secret value or request body. */
+export type AuditEntry = {
+  /** `aud_…`. */
+  id: string;
+  /** When it happened, RFC 3339 UTC. */
+  time: string;
+  /** `object.verb`, such as `computer.start` or `member.role_changed`. An open set. */
+  action: string;
+  /** What it was done to (a computer, snapshot, key, secret, workspace or member), or `null`. */
+  target: string | null;
+  result: AuditResult;
+  actor: AuditActor;
+  /** A short description written by the platform, such as a role change; `null` when there is none. */
+  detail: string | null;
+  raw: Record<string, unknown>;
+};
+
+/** A window in which the platform knows entries are missing. */
+export type AuditGap = {
+  /** Earliest affected time, RFC 3339 UTC. */
+  from: string;
+  /** Latest affected time, RFC 3339 UTC. */
+  to: string;
+  /** How many entries are missing, when known. */
+  lost: number | null;
+  /**
+   * `store-unavailable`: entries could not be written when they happened (they
+   * may still arrive). `row-limit`: the oldest were removed because the
+   * account passed its ceiling. An open set.
+   */
+  reason: string;
+};
+
+/** One page of `client.account.auditLog.list()`, newest first. */
+export type AuditLogPage = {
+  entries: AuditEntry[];
+  /** Pass as `cursor` (with the same filters) for the next, older page; `null` on the last one. */
+  nextCursor: string | null;
+  /**
+   * `false` when the platform knows entries are missing in the window asked
+   * for; {@link AuditLogPage.gaps} says where. Read this before relying on an
+   * absence: a quiet log is not a complete one while it is `false`.
+   */
+  complete: boolean;
+  gaps: AuditGap[];
+  /** How long entries are kept, in days. */
+  retentionDays: number;
+  raw: Record<string, unknown>;
+};
+
+/** What `client.account.auditLog.export()` answers: one batch of entries as CSV or JSON Lines. */
+export type AuditLogExport = {
+  format: 'csv' | 'jsonl';
+  /** The body as it came. */
+  bytes: Uint8Array;
+  /** The body as UTF-8 text: a CSV with a header row, or one JSON entry per line. */
+  text: string;
+  contentType: string;
+  /** From Content-Disposition, when the platform named the file. */
+  filename?: string;
+  /** Pass as `cursor` (with the same filters) for the next batch; `null` when this was the last. */
+  nextCursor: string | null;
+  /**
+   * `false` when the platform knows entries are missing in the window, or did
+   * not say. Read the gaps from `list()` with the same filters.
+   */
+  complete: boolean;
+};
+
+/**
+ * Decode one audit log page, refusing rather than guessing.
+ *
+ * Strict on every documented field, the way the credit report is read: this
+ * is an oversight record, and an entry this SDK could not read handed back as
+ * an empty field would be a fact nobody stated. `complete` is required to be a
+ * boolean because reading a missing one as `true` would call a log with known
+ * holes whole. Unknown extra fields are kept in `raw`.
+ */
+export function toAuditLogPage(value: unknown, method: string, path: string): AuditLogPage {
+  const refuse = (field: string, expected: string): never => {
+    throw new MandalaError(
+      `expected an audit log page from ${method} ${path}: ${field} must be ${expected}`,
+    );
+  };
+  const record = (v: unknown, field: string): Record<string, unknown> =>
+    isRecord(v) ? v : refuse(field, 'an object');
+  const text = (v: unknown, field: string): string =>
+    typeof v === 'string' && v.length > 0 ? v : refuse(field, 'a nonempty string');
+  const nullable = (v: unknown, field: string): string | null =>
+    v === null ? null : typeof v === 'string' ? v : refuse(field, 'null or a string');
+  const instant = (v: unknown, field: string): string => {
+    const s = text(v, field);
+    const at = new Date(s);
+    if (
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(s) ||
+      !Number.isFinite(at.getTime()) ||
+      at.toISOString().slice(0, 19) !== s.slice(0, 19)
+    )
+      refuse(field, 'an RFC 3339 UTC timestamp');
+    return s;
+  };
+  const list = (v: unknown, field: string): unknown[] =>
+    Array.isArray(v) ? v : refuse(field, 'an array');
+
+  const d = record(value, 'the response');
+  const entries = list(d.entries, 'entries').map((v, i): AuditEntry => {
+    const at = `entries[${i}]`;
+    const e = record(v, at);
+    const a = record(e.actor, `${at}.actor`);
+    return {
+      id: text(e.id, `${at}.id`),
+      time: instant(e.time, `${at}.time`),
+      action: text(e.action, `${at}.action`),
+      target: nullable(e.target, `${at}.target`),
+      result: text(e.result, `${at}.result`),
+      actor: {
+        type: text(a.type, `${at}.actor.type`),
+        id: text(a.id, `${at}.actor.id`),
+        email: nullable(a.email, `${at}.actor.email`),
+        role: nullable(a.role, `${at}.actor.role`),
+        via: text(a.via, `${at}.actor.via`),
+        keyId: nullable(a.key_id, `${at}.actor.key_id`),
+        operator: nullable(a.operator, `${at}.actor.operator`),
+        ip: nullable(a.ip, `${at}.actor.ip`),
+      },
+      detail: nullable(e.detail, `${at}.detail`),
+      raw: { ...e },
+    };
+  });
+  const gaps = list(d.gaps, 'gaps').map((v, i): AuditGap => {
+    const at = `gaps[${i}]`;
+    const g = record(v, at);
+    const lost = g.lost;
+    return {
+      from: instant(g.from, `${at}.from`),
+      to: instant(g.to, `${at}.to`),
+      lost:
+        lost === null
+          ? null
+          : typeof lost === 'number' && Number.isSafeInteger(lost) && lost >= 0
+            ? lost
+            : refuse(`${at}.lost`, 'null or a nonnegative safe integer'),
+      reason: text(g.reason, `${at}.reason`),
+    };
+  });
+  if (typeof d.complete !== 'boolean') refuse('complete', 'a boolean');
+  const next = d.next_cursor;
+  if (next !== null && (typeof next !== 'string' || !next)) {
+    refuse('next_cursor', 'null or a nonempty string');
+  }
+  const days = d.retention_days;
+  if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < 1) {
+    refuse('retention_days', 'a positive safe integer');
+  }
+  return {
+    entries,
+    nextCursor: next as string | null,
+    complete: d.complete as boolean,
+    gaps,
+    retentionDays: days as number,
+    raw: { ...d },
+  };
+}

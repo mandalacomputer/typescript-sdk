@@ -39,6 +39,8 @@ import type {
   ApiKey,
   ApiKeyCreated,
   ApiKeyRevoked,
+  AuditLogExport,
+  AuditLogPage,
   BuildProgress,
   CredentialGatewayBinding,
   CreditReport,
@@ -81,6 +83,7 @@ import {
   toApiKey,
   toApiKeyCreated,
   toApiKeyRevoked,
+  toAuditLogPage,
   toBuildProgress,
   toCredentialGatewayBinding,
   toCredentialGatewayBindings,
@@ -2182,9 +2185,13 @@ export class Sizes {
 export class Account {
   #t: Transport;
 
+  /** The account's audit log: who did what on the account. Owners only. */
+  readonly auditLog: AuditLog;
+
   /** @internal */
   constructor(transport: Transport) {
     this.#t = transport;
+    this.auditLog = new AuditLog(transport);
   }
 
   /**
@@ -2207,6 +2214,113 @@ export class Account {
   async whoami(opts: CallOptions = {}): Promise<Whoami> {
     const data = await this.#t.json('GET', P.WHOAMI, { signal: opts.signal });
     return toWhoami(data, 'GET', P.WHOAMI);
+  }
+}
+
+/** One page of the audit log: filters, paging, and a signal to cancel the read. */
+export type AuditLogListOptions = P.AuditLogListArgs & CallOptions;
+
+/** One export of the audit log: filters, the format, and a signal to cancel the read. */
+export type AuditLogExportOptions = P.AuditLogExportArgs & CallOptions;
+
+/**
+ * The account's audit log: sign-ins, members, API keys and OAuth apps,
+ * secrets, workspaces, webhooks, public URLs, computer lifecycle, snapshots,
+ * schedules, plan changes, and every action Mandala staff take on the account,
+ * newest first, kept for {@link AuditLogPage.retentionDays} days.
+ *
+ * OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is refused
+ * with {@link PermissionDeniedError}, and so is a key confined to a workspace
+ * or to computers, even an owner's. While the log cannot be read the platform
+ * answers 503 rather than an empty page.
+ *
+ * Entries never hold content: what a computer was asked to do interactively
+ * (input, exec, windows, clipboard, files) is in its activity history, not here.
+ */
+export class AuditLog {
+  #t: Transport;
+
+  /** @internal */
+  constructor(transport: Transport) {
+    this.#t = transport;
+  }
+
+  /**
+   * One page of entries, newest first.
+   *
+   * Filter by `from`/`to`, `actor` (a user id, email, key id or `op_…` label),
+   * `action` (exact, or a prefix ending in `.*` such as `computer.*`) and
+   * `target`. Pass the page's `nextCursor` back as `cursor`, WITH THE SAME
+   * FILTERS, for the next, older page; it is `null` on the last.
+   *
+   * READ {@link AuditLogPage.complete} BEFORE RELYING ON AN ABSENCE: when the
+   * platform knows entries are missing in the window, it is `false` and
+   * {@link AuditLogPage.gaps} says when.
+   *
+   * ```ts
+   * let cursor: string | undefined;
+   * do {
+   *   const page = await client.account.auditLog.list({ action: 'computer.*', cursor });
+   *   for (const e of page.entries) console.log(e.time, e.actor.email ?? e.actor.id, e.action, e.target);
+   *   cursor = page.nextCursor ?? undefined;
+   * } while (cursor);
+   * ```
+   *
+   * The arguments are checked before anything is sent: `limit` is 1 to 200
+   * (the platform's default is 50), and the filters are 1 to 254 printable
+   * characters.
+   */
+  async list(opts: AuditLogListOptions = {}): Promise<AuditLogPage> {
+    const { signal, ...args } = opts;
+    const data = await this.#t.json('GET', P.ACCOUNT_AUDIT, {
+      query: P.auditLogQuery(args),
+      signal,
+    });
+    return toAuditLogPage(data, 'GET', P.ACCOUNT_AUDIT);
+  }
+
+  /**
+   * The same entries as {@link list}, with the same filters, as CSV (the
+   * default) or JSON Lines, up to 10,000 per call, newest first.
+   *
+   * When there are more, {@link AuditLogExport.nextCursor} is the `cursor`
+   * for the next call, with the same filters. {@link AuditLogExport.complete}
+   * is `false` when entries are known to be missing in the window; read the
+   * gaps from {@link list}. CSV cells that would start a spreadsheet formula
+   * arrive prefixed with an apostrophe. The export is itself recorded on the
+   * log, as `audit_log.export`.
+   */
+  async export(opts: AuditLogExportOptions = {}): Promise<AuditLogExport> {
+    const { signal, ...args } = opts;
+    const query = P.auditLogQuery(args, true);
+    let headers: Headers | undefined;
+    const res = await this.#t.bytes('GET', P.ACCOUNT_AUDIT_EXPORT, { query, signal }, (h) => {
+      headers = h;
+    });
+    const format = args.format ?? 'csv';
+    const expected = format === 'jsonl' ? 'application/x-ndjson' : 'text/csv';
+    if (res.contentType.split(';')[0]?.trim().toLowerCase() !== expected) {
+      throw new MandalaError(
+        `expected ${expected} from GET ${P.ACCOUNT_AUDIT_EXPORT}, got ${res.contentType}`,
+      );
+    }
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(res.bytes);
+    } catch (cause) {
+      throw new MandalaError(`expected UTF-8 text from GET ${P.ACCOUNT_AUDIT_EXPORT}`, { cause });
+    }
+    const next = headers?.get('x-next-cursor')?.trim();
+    return {
+      format,
+      bytes: res.bytes,
+      text,
+      contentType: res.contentType,
+      ...(res.filename === undefined ? {} : { filename: res.filename }),
+      nextCursor: next ? next : null,
+      // Only an explicit `true` is whole: a missing header is not evidence.
+      complete: headers?.get('x-audit-complete')?.trim().toLowerCase() === 'true',
+    };
   }
 }
 

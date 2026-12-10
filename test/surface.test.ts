@@ -621,6 +621,28 @@ async function exerciseEverything(client: Client): Promise<void> {
   await client.agentSchedules.delete(sch.id);
 
   await client.account.read();
+  // The audit log (OPL-7140): a bare page, then every filter and paging
+  // parameter; the export in its default format, then every one it takes.
+  await client.account.auditLog.list();
+  await client.account.auditLog.list({
+    from: new Date('2026-12-01T00:00:00Z'),
+    to: '2026-12-09',
+    actor: 'dev@example.com',
+    action: 'computer.*',
+    target: 'vm-1',
+    cursor: 'c1',
+    limit: 10,
+  });
+  await client.account.auditLog.export();
+  await client.account.auditLog.export({
+    from: '2026-12-01',
+    to: new Date('2026-12-09T00:00:00Z'),
+    actor: 'usr-1',
+    action: 'api_key.revoked',
+    target: 'key-1',
+    cursor: 'c2',
+    format: 'jsonl',
+  });
   // The newest page, and an older one of a chosen size.
   await client.credits.read();
   await client.credits.read({ before: 120, limit: 10 });

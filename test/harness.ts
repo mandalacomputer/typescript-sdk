@@ -625,6 +625,57 @@ export const CREDITS = {
  * JSON it can address. A fixture holding the string would let a decoder that
  * forgot to expect an object pass.
  */
+/** One audit log entry, as a page and a JSON Lines export carry it. */
+export const AUDIT_ENTRY = {
+  id: 'aud_1042',
+  time: '2026-12-08T14:03:11.204Z',
+  action: 'computer.start',
+  target: 'vm-3f9a1c2e',
+  result: 'ok',
+  actor: {
+    type: 'user',
+    id: 'usr-6b1e0c4d8a2f9e73',
+    email: 'dev@example.com',
+    role: 'member',
+    via: 'api-key',
+    key_id: 'key-8c2d4e6f0a1b',
+    operator: null,
+    ip: '203.0.113.24',
+  },
+  detail: null,
+};
+
+/** One page of `GET account/audit`. */
+export const AUDIT_LOG_PAGE = {
+  entries: [AUDIT_ENTRY],
+  next_cursor: null,
+  complete: true,
+  gaps: [],
+  retention_days: 90,
+};
+
+/** The CSV export of {@link AUDIT_ENTRY}, as the platform writes it. */
+export const AUDIT_LOG_CSV =
+  'id,time,action,target,result,actor_type,actor_id,actor_email,actor_role,via,key_id,operator,ip,detail\r\n' +
+  '"aud_1042","2026-12-08T14:03:11.204Z","computer.start","vm-3f9a1c2e","ok","user","usr-6b1e0c4d8a2f9e73","dev@example.com","member","api-key","key-8c2d4e6f0a1b",,"203.0.113.24",\r\n';
+
+/** `GET account/audit/export` in either format, with the headers the platform sends. */
+export const auditLogExport = (
+  format: string | undefined,
+  headers: Record<string, string> = {},
+): Response => {
+  const jsonl = format === 'jsonl';
+  return new Response(jsonl ? `${JSON.stringify(AUDIT_ENTRY)}\n` : AUDIT_LOG_CSV, {
+    status: 200,
+    headers: {
+      'content-type': jsonl ? 'application/x-ndjson; charset=utf-8' : 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="audit-log.${jsonl ? 'jsonl' : 'csv'}"`,
+      'x-audit-complete': 'true',
+      ...headers,
+    },
+  });
+};
+
 export const PUBLISHED_TEMPLATE = {
   ref: 'acc-1/devbox@1.0.0',
   doc_digest: 'sha256:aaaa',
@@ -1303,6 +1354,8 @@ export const anyRoute: Responder = (call) => {
   // off the wrong response pass.
   if (path === '/usage') return json(USAGE);
   if (path === '/credits') return json(CREDITS);
+  if (path === '/account/audit') return json(AUDIT_LOG_PAGE);
+  if (path === '/account/audit/export') return auditLogExport(call.query.format);
   // The secret is on exactly two answers, and a mock that put it on every one
   // would let a decoder that read it off a GET pass. The delete is an ack, and
   // the two POST actions answer different shapes: a rotate is the subscription
