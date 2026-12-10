@@ -241,11 +241,6 @@ export const UNIMPLEMENTED: ReadonlySet<string> = new Set([
   // send the request directly until a release wraps them.
   'GET account/policy',
   'PATCH account/policy',
-  // The account's audit log (platform OPL-7136): owner-only reads of who did
-  // what on the account, and its CSV or JSON Lines export. Not wrapped yet;
-  // reachable with a plain authenticated GET.
-  'GET account/audit',
-  'GET account/audit/export',
 ]);
 
 /**

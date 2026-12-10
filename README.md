@@ -3690,6 +3690,59 @@ The read creates no reservation, promises no later operation will fit, and is
 not a check of host capacity. Read again for a fresh observation; pass
 `{ signal }` to cancel through the normal transport.
 
+### Audit log
+
+`client.account.auditLog` reads the account's audit log: who did what on the
+account, newest first, for as many days as `retentionDays` says (90). Sign-ins,
+members, API keys and OAuth apps, secrets, workspaces, webhooks, public URLs,
+computer lifecycle, snapshots, schedules, plan changes, and every action Mandala
+staff take on the account. Each entry names the person (id and email at the
+time), how they authenticated, their role, the address it came from, the
+target and the result. Entries never hold content; what a computer was asked
+to do interactively is in its activity history.
+
+Owners only, with an account-wide credential: a member, a viewer, or a key
+confined to a workspace or to computers is refused with
+`PermissionDeniedError`. A log that cannot be read right now is an
+`UnavailableError` (503), never an empty page.
+
+```ts
+// The filters are fixed once: a cursor belongs to the filters it came back with.
+const filters = {
+  from: new Date(Date.now() - 7 * 86_400_000),
+  action: 'computer.*', // exact, or a prefix ending in `.*`
+};
+let cursor: string | undefined;
+do {
+  const page = await client.account.auditLog.list({ ...filters, cursor });
+  if (!page.complete) console.warn('entries are known to be missing:', page.gaps);
+  for (const e of page.entries) {
+    console.log(e.time, e.actor.email ?? e.actor.id, e.action, e.target, e.result);
+  }
+  cursor = page.nextCursor ?? undefined;
+} while (cursor);
+```
+
+Filters are `from`, `to` (a `Date`, an RFC 3339 timestamp with a zone, or a
+`YYYY-MM-DD` date), `actor` (a user id, email, key id or staff `op_…` label),
+`action` and `target`; `limit` is 1 to 200 (default 50). A cursor belongs to
+the filters it came back with, so send the same ones with it. Read `complete`
+before relying on an absence: when it is `false`, `gaps` says when entries are
+known to be missing.
+
+`export()` takes the same filters and answers up to 10,000 entries as CSV (the
+default) or JSON Lines, with the text, the raw bytes, `nextCursor` for the next
+batch and `complete` (`false` unless the platform said the window is whole).
+Each export is itself recorded on the log.
+
+```ts
+const out = await client.account.auditLog.export({ from: '2026-12-01', format: 'jsonl' });
+await writeFile('audit.jsonl', out.bytes);
+if (out.nextCursor) {
+  /* call again with { from: '2026-12-01', format: 'jsonl', cursor: out.nextCursor } */
+}
+```
+
 ### Who you are, and API keys
 
 `client.account.whoami()` answers who the client's credential is: the person
@@ -5711,6 +5764,7 @@ several names. Where a client has no way to do it, the cell says so with —.
 | Change a computer (`PATCH`) | `update({ … })` | `rename()`, `resize()`, `set_idle_suspend()`, `set_browser_proxy()`, `set_egress_proxy()` | `update_computer` | `computers rename`, `resize`, `idle-suspend`, `end-time`, `browser-proxy set`/`clear`, `egress-proxy set`/`clear` | `browser-proxy set`/`clear`, `egress-proxy set`/`clear` |
 | Wait until the computer is ready | `waitForGuest()`, `waitForDesktop()` | `wait_for_guest()`, `wait_for_desktop()` | `wait_for_computer` with `until: "guest"`, which on Linux also waits for the desktop session | `computers wait --until guest` or `--until desktop` | — |
 | The windows after an input action | `{ context: true }` on an input method, e.g. `click(x, y, [], { context: true })` | `context=True` on an input method, e.g. `click(x, y, context=True)` | `context: true` on an input tool | — | — |
+| Read the account's audit log | `account.auditLog.list({ … })`, `account.auditLog.export({ … })` | `account.audit_log.list(…)`, `account.audit_log.export(…)` | `list_audit_log` | — | — |
 
 ## Development
 
