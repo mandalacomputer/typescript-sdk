@@ -3696,10 +3696,18 @@ not a check of host capacity. Read again for a fresh observation; pass
 account, newest first, for as many days as `retentionDays` says (90). Sign-ins,
 members, API keys and OAuth apps, secrets, workspaces, webhooks, public URLs,
 computer lifecycle, snapshots, schedules, plan changes, account policy
-changes, and every action Mandala staff take on the account. Each entry names the person (id and email at the
-time), how they authenticated, their role, the address it came from, the
-target and the result. Entries never hold content; what a computer was asked
-to do interactively is in its activity history.
+changes, an account closure being requested, cancelled or started
+(`account.closure_requested`, `account.closure_cancelled`,
+`account.closure_started`), artifacts and retained results the platform
+removed early from a full store (`result.evicted`), and every action Mandala
+staff take on the account. An entry for something a person did names them (id
+and email at the time), how they authenticated, their role and the address it
+came from. An entry the platform wrote on its own, such as `result.evicted` or
+`account.closure_started`, names no person: its `actor.type` is `system`,
+`actor.id` says which part of the platform it was, and `actor.email` is
+`null`. Every entry carries the result, and the target when there is one.
+Entries never hold content; what a computer was asked to do interactively is
+in its activity history.
 
 Owners only, with an account-wide credential: a member, a viewer, or a key
 confined to a workspace or to computers is refused with
@@ -3742,6 +3750,69 @@ if (out.nextCursor) {
   /* call again with { from: '2026-12-01', format: 'jsonl', cursor: out.nextCursor } */
 }
 ```
+
+### Account closure
+
+`client.account.closure()` reads whether an owner has asked for the account to
+be closed, and when it will be deleted. `client.account.cancelClosure()`
+cancels a scheduled closure, so the account is kept.
+
+There is no call that asks for a closure, on purpose. An owner does that in
+the dashboard, after signing in and proving who they are again, so an API key
+or a connected app cannot start the deletion of an account. From the request
+the account has seven days: it works as usual, except that nothing new can be
+bought for it and its subscription does not renew, every owner is emailed, and
+any owner can cancel. At `purgeAt` everything in the account is deleted.
+
+```ts
+const closure = await client.account.closure();
+if (closure.status === 'scheduled') {
+  console.log(`deleted at ${closure.purgeAt}; asked for by ${closure.requestedBy}`);
+  if (closure.cancellable) {
+    const kept = await client.account.cancelClosure();
+    console.log('the account is kept; renewal:', kept.renewal);
+  }
+}
+```
+
+`status` is `none` (the account is not being closed, and `requestedAt`,
+`requestedBy` and `purgeAt` are `null`), `scheduled`, or `in_progress` (the
+deletion has started and cannot be cancelled; it removes every API key at
+once, so a key rarely reads this value). Treat a status you do not know as
+being closed, never as `none`. `purgeAt` is seven days after the request, in
+UTC; it can move later, never earlier. `cancellable` is `true` only while
+`scheduled`.
+
+`cancelClosure()` takes no arguments. Nothing in the account was deleted, and
+nothing is. Its answer is the closure with `status: 'none'`, plus `renewal`,
+which says what became of the subscription's renewal:
+
+| `renewal` | Meaning |
+|---|---|
+| `restored` | The closure request had stopped renewal, and it is back on. |
+| `pending` | Renewal is being turned back on, and the platform keeps trying. The Billing page shows when it is done. |
+| `ended` | The subscription ended while the closure was scheduled, so there was nothing to turn back on. Choose a plan to continue. |
+| `unchanged` | The request had not changed renewal (no subscription, or one that was already set to end), so billing is as it was. |
+
+Every owner is emailed that the closure was cancelled, and by whom. The
+cancellation is on the [audit log](#audit-log) as `account.closure_cancelled`,
+as the request was as `account.closure_requested`.
+
+Both calls are for owners, with an account-wide credential: a member, a
+viewer, or a key confined to a workspace or to computers is refused with
+`PermissionDeniedError`. The other refusals are told apart by the error's
+`code`:
+
+| Error | `code` | Meaning |
+|---|---|---|
+| `NotFoundError` | `ACCOUNT_CLOSURE_DISABLED` | Either call. Closing an account from the dashboard is not offered here, so no closure can be scheduled; accounts are then closed by asking Mandala in writing. |
+| `NotFoundError` | `ACCOUNT_CLOSURE_NOT_REQUESTED` | The cancel. The account is not scheduled to be closed, so there is nothing to cancel. |
+| `ConflictError` | `ACCOUNT_CLOSURE_IN_PROGRESS` | The cancel. The deletion has started and can no longer be cancelled; waiting does not change that. Contact Mandala support if it was a mistake. |
+| `UnavailableError` (503) | none | The cancel. The cancellation could not be recorded, so nothing was changed and the closure is still scheduled. Send it again. |
+
+The cancel is never sent twice for you. An answer to it that the SDK cannot
+read is a `MandalaError`, not a cancellation: read `closure()` to see where the
+account stands.
 
 ### Who you are, and API keys
 
@@ -4524,6 +4595,7 @@ network access and never prompt for input; `logout` needs no network.
 
 | Command group | Available commands |
 | --- | --- |
+| `closure` | `get`, `cancel` |
 | `computers` | `list`, `create`, `get`, `start`, `stop`, `suspend`, `restart`, `delete`, `clone`, `rename`, `resize`, `move`, `idle-suspend`, `end-time`, `browser-proxy set`, `browser-proxy clear`, `browser-proxy get`, `egress-proxy set`, `egress-proxy clear`, `egress-proxy get`, `guest-token`, `urls list`, `urls create`, `urls update`, `urls rm`, `gateway list`, `gateway create`, `gateway rm`, `secrets get`, `secrets set`, `view`, `screenshot`, `exec`, `exec-poll`, `exec-kill`, `wait` |
 | `sizes` | `list` |
 | `templates` | `list`, `get`, `validate`, `publish`, `build`, `watch`, `retire`, `schema` |
@@ -4776,6 +4848,33 @@ Both commands return one finite JSON envelope with the typed SDK's fields in
 remain successful reads with their completeness fields intact. Failed or malformed
 reads return an error and exit nonzero. Human output explains the same caveats
 before the figures. These reads support the usual cancellation and redaction rules.
+
+### Account closure
+
+```sh
+mandala closure get             # whether the account is scheduled to be closed, and when
+mandala closure get --json
+mandala closure cancel          # keep the account; says what became of renewal
+mandala closure cancel --json
+```
+
+`closure get` reads `client.account.closure()` and prints where the closure
+stands: `none`, or `scheduled` with when it was asked for, by whom, when the
+account will be deleted and how to cancel, or `in progress` once the deletion
+has started. `closure cancel` calls `client.account.cancelClosure()` and says
+what it did: the account is kept, nothing in it was deleted, and what became
+of the subscription's renewal (back on, being turned back on, ended, or
+unchanged). With `--json`, `data` is the decoded fields in the API's
+snake_case; the cancel's includes `renewal`.
+
+Both need an owner's account-wide key. No command asks for a closure: an
+owner does that in the dashboard. A refusal prints the platform's sentence and
+its code, exits nonzero, and under `--json` carries the code as
+`error.api_code`: `ACCOUNT_CLOSURE_NOT_REQUESTED` when there is nothing to
+cancel, `ACCOUNT_CLOSURE_IN_PROGRESS` when the deletion has started and can no
+longer be cancelled, `ACCOUNT_CLOSURE_DISABLED` where closing an account from
+the dashboard is not offered. A 503 on the cancel means it was not recorded
+and the closure is still scheduled: run it again.
 
 ### Computers and remote commands
 
@@ -5765,6 +5864,7 @@ several names. Where a client has no way to do it, the cell says so with —.
 | Wait until the computer is ready | `waitForGuest()`, `waitForDesktop()` | `wait_for_guest()`, `wait_for_desktop()` | `wait_for_computer` with `until: "guest"`, which on Linux also waits for the desktop session | `computers wait --until guest` or `--until desktop` | — |
 | The windows after an input action | `{ context: true }` on an input method, e.g. `click(x, y, [], { context: true })` | `context=True` on an input method, e.g. `click(x, y, context=True)` | `context: true` on an input tool | — | — |
 | Read the account's audit log | `account.auditLog.list({ … })`, `account.auditLog.export({ … })` | `account.audit_log.list(…)`, `account.audit_log.export(…)` | `list_audit_log` | — | — |
+| Read a pending account closure, and cancel it | `account.closure()`, `account.cancelClosure()` | `account.closure()`, `account.cancel_closure()` | — | `closure get`, `closure cancel` | `closure get`, `closure cancel` |
 
 ## Development
 

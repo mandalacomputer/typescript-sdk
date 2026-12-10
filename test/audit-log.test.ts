@@ -221,6 +221,49 @@ describe('client.account.auditLog.list', () => {
     });
   });
 
+  it('decodes an entry the platform wrote on its own: a system actor, no person, no target', async () => {
+    const { client } = answering(() =>
+      json({
+        ...AUDIT_LOG_PAGE,
+        entries: [
+          {
+            id: 'aud_2001',
+            time: '2026-12-09T03:00:00.000Z',
+            action: 'result.evicted',
+            target: null,
+            result: 'ok',
+            actor: {
+              type: 'system',
+              id: 'result-store',
+              email: null,
+              role: null,
+              via: 'system',
+              key_id: null,
+              operator: null,
+              ip: null,
+            },
+            detail: 'objects=3 (artifacts=1, results=2), bytes=4096',
+          },
+        ],
+      }),
+    );
+    const [entry] = (await client.account.auditLog.list({ action: 'result.evicted' })).entries;
+    expect(entry).toMatchObject({
+      action: 'result.evicted',
+      target: null,
+      actor: {
+        type: 'system',
+        id: 'result-store',
+        email: null,
+        role: null,
+        via: 'system',
+        keyId: null,
+        operator: null,
+        ip: null,
+      },
+    });
+  });
+
   it.each([
     [403, PermissionDeniedError],
     [503, UnavailableError],
