@@ -51,6 +51,10 @@ export const ALLOWED: ReadonlySet<string> = new Set(
       ['PATCH', 'account/policy'],
       ['GET', 'account/audit'],
       ['GET', 'account/audit/export'],
+      // A pending account closure: owners read whether one is scheduled, and
+      // cancel it.
+      ['GET', 'account/closure'],
+      ['POST', 'account/closure/cancel'],
 
       ['GET', 'computers'],
       ['POST', 'computers'],
@@ -241,6 +245,12 @@ export const UNIMPLEMENTED: ReadonlySet<string> = new Set([
   // send the request directly until a release wraps them.
   'GET account/policy',
   'PATCH account/policy',
+  // A pending account closure, new on the platform: whether one is scheduled,
+  // and its cancellation. Not wrapped yet: an owner asks for a closure and
+  // cancels it in the dashboard, and a caller who needs the read or the cancel
+  // from code can send the request directly until a release wraps them.
+  'GET account/closure',
+  'POST account/closure/cancel',
 ]);
 
 /**
@@ -332,6 +342,8 @@ export const PARAMETERS: ReadonlyMap<string, readonly string[]> = new Map([
       'query:to',
     ],
   ],
+  ['GET account/closure', []],
+  ['POST account/closure/cancel', []],
 
   ['GET computers', ['query:allow_partial', 'query:state', 'query:workspace_id']],
   [
