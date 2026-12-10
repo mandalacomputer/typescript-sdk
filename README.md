@@ -3695,8 +3695,8 @@ not a check of host capacity. Read again for a fresh observation; pass
 `client.account.auditLog` reads the account's audit log: who did what on the
 account, newest first, for as many days as `retentionDays` says (90). Sign-ins,
 members, API keys and OAuth apps, secrets, workspaces, webhooks, public URLs,
-computer lifecycle, snapshots, schedules, plan changes, and every action Mandala
-staff take on the account. Each entry names the person (id and email at the
+computer lifecycle, snapshots, schedules, plan changes, account policy
+changes, and every action Mandala staff take on the account. Each entry names the person (id and email at the
 time), how they authenticated, their role, the address it came from, the
 target and the result. Entries never hold content; what a computer was asked
 to do interactively is in its activity history.
