@@ -3814,6 +3814,22 @@ Every owner is emailed that the closure was cancelled, and by whom. The
 cancellation is on the [audit log](#audit-log) as `account.closure_cancelled`,
 as the request was as `account.closure_requested`.
 
+Both calls are for owners, with an account-wide credential: a member, a
+viewer, or a key confined to a workspace or to computers is refused with
+`PermissionDeniedError`. The other refusals are told apart by the error's
+`code`:
+
+| Error | `code` | Meaning |
+|---|---|---|
+| `NotFoundError` | `ACCOUNT_CLOSURE_DISABLED` | Either call. Closing an account from the dashboard is not offered here, so no closure can be scheduled; accounts are then closed by asking Mandala in writing. |
+| `NotFoundError` | `ACCOUNT_CLOSURE_NOT_REQUESTED` | The cancel. The account is not scheduled to be closed, so there is nothing to cancel. |
+| `ConflictError` | `ACCOUNT_CLOSURE_IN_PROGRESS` | The cancel. The deletion has started and can no longer be cancelled; waiting does not change that. Contact Mandala support if it was a mistake. |
+| `UnavailableError` (503) | none | The cancel. The cancellation could not be recorded, so nothing was changed and the closure is still scheduled. Send it again. |
+
+The cancel is never sent twice for you. An answer to it that the SDK cannot
+read is a `MandalaError`, not a cancellation: read `closure()` to see where the
+account stands.
+
 ### Account policy
 
 `client.account.policy()` reads the account's policy switches: restrictions an
@@ -3847,22 +3863,6 @@ is waiting); read the policy again to see it clear. A 503 means the change
 could not be recorded on the audit trail and nothing was applied; it is not
 retried for you. Every switch that moved is on the [audit log](#audit-log) as a
 `policy.changed` entry.
-
-Both calls are for owners, with an account-wide credential: a member, a
-viewer, or a key confined to a workspace or to computers is refused with
-`PermissionDeniedError`. The other refusals are told apart by the error's
-`code`:
-
-| Error | `code` | Meaning |
-|---|---|---|
-| `NotFoundError` | `ACCOUNT_CLOSURE_DISABLED` | Either call. Closing an account from the dashboard is not offered here, so no closure can be scheduled; accounts are then closed by asking Mandala in writing. |
-| `NotFoundError` | `ACCOUNT_CLOSURE_NOT_REQUESTED` | The cancel. The account is not scheduled to be closed, so there is nothing to cancel. |
-| `ConflictError` | `ACCOUNT_CLOSURE_IN_PROGRESS` | The cancel. The deletion has started and can no longer be cancelled; waiting does not change that. Contact Mandala support if it was a mistake. |
-| `UnavailableError` (503) | none | The cancel. The cancellation could not be recorded, so nothing was changed and the closure is still scheduled. Send it again. |
-
-The cancel is never sent twice for you. An answer to it that the SDK cannot
-read is a `MandalaError`, not a cancellation: read `closure()` to see where the
-account stands.
 
 ### Who you are, and API keys
 
