@@ -1559,8 +1559,16 @@ page back with `before`, the `id` of the last delivery of the page before.
 `state` is `pending`, `in_flight`, `delivered`, `exhausted` or `dropped`; `limit`
 is 1 to 100. A delivery is `dropped`, and never sent, when the subscription was
 disabled or deleted first, or when its queue already held 10,000 deliveries not
-yet finished (`lastError` `queue full`). A `test()` sent to a full queue comes
-back already `dropped` that way.
+yet finished. Events dropped at a full queue are one `dropped` delivery per
+stretch, for the first of them, whose `lastError` is `queue full`, or
+`queue full: N events dropped` when it stands for more than one: match on the
+prefix and read the count from it rather than counting rows. A `test()` sent to
+a full queue comes back already `dropped` that way.
+
+Finished deliveries are kept for seven days after they were queued, and at most
+the newest 200 in each finished state (`delivered`, `exhausted`, `dropped`), so
+on a busy subscription one can go within minutes. A `before` id pruned since the
+page it came from is a 400: start again from the newest page.
 
 A subscription's own `lastError` is why its newest attempt failed: `at`,
 `status` (`null` for no answer), `error` and the `deliveryId` it was for.
@@ -3209,6 +3217,14 @@ reaches only that computer, and acts with no more than the member role. Fetch a
 new one before it expires. A copy taken off the computer still works from
 anywhere until then, so treat it as a credential.
 
+A guest token cannot run a command (`exec`), send input (clicks, keys, typing),
+write a file or upload one to the computer, open or renew a browser connection,
+or change its SSH access: each of those answers 403 (`PermissionDeniedError`,
+with no `reason`). Use an API key for them. Besides expiring, and turning this
+setting off, a token ends early when an API key or connected app that could
+reach the computer is revoked or the key expires, and no new one is issued
+there for ten minutes after.
+
 Guest tokens are on by default. Anyone on the account can read the setting;
 only an owner can change it, and turning it off revokes every token the
 computer holds at once:
@@ -3798,6 +3814,40 @@ Every owner is emailed that the closure was cancelled, and by whom. The
 cancellation is on the [audit log](#audit-log) as `account.closure_cancelled`,
 as the request was as `account.closure_requested`.
 
+### Account policy
+
+`client.account.policy()` reads the account's policy switches: restrictions an
+owner turns on for everyone on the account, every API key and every connected
+app. Any role can read them, so a member whose call was refused can see why.
+`client.account.updatePolicy()` changes them; owners only, with an
+account-wide key.
+
+```ts
+const policy = await client.account.policy();
+// { disableAgent, disableSnapshotSchedules, requireMfa, lockedByOperator, pending }
+if (!policy.disableAgent) {
+  const now = await client.account.updatePolicy({ disableAgent: true });
+  console.log('agent off; still reaching hosts:', now.pending);
+}
+```
+
+| Switch | When `true` |
+|---|---|
+| `disableAgent` | The built-in agent is off in every mode, refused with `code` `AGENT_DISABLED_BY_POLICY` before anything is sent to a model provider. A run already going stops at its next model call. |
+| `disableSnapshotSchedules` | Setting a snapshot schedule is refused with `code` `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY`, and the schedules already set take no snapshots. They are kept, and resume when it is turned off. Manual snapshots still work. |
+| `requireMfa` | A member without two-factor authentication is refused on this account, by every credential acting with their role, with `code` `MFA_REQUIRED`, until they set it up. Turning it on needs it set up for yourself first. |
+
+Send only the switches you are changing. An unknown switch, a value that is not
+`true` or `false`, or an update that sets nothing is a `ValidationError` before
+anything is sent. A switch in `lockedByOperator` was set by Mandala: turning it
+off is refused with `code` `POLICY_LOCKED`, and nothing in the request is
+applied. `pending` names a switch not yet in force on every host, with how many
+have not confirmed it (only `disable_snapshot_schedules`, and `{}` when nothing
+is waiting); read the policy again to see it clear. A 503 means the change
+could not be recorded on the audit trail and nothing was applied; it is not
+retried for you. Every switch that moved is on the [audit log](#audit-log) as a
+`policy.changed` entry.
+
 Both calls are for owners, with an account-wide credential: a member, a
 viewer, or a key confined to a workspace or to computers is refused with
 `PermissionDeniedError`. The other refusals are told apart by the error's
@@ -3918,8 +3968,10 @@ saying how many, and nothing is deleted or revoked. Move the computers to anothe
 workspace with `computer.moveToWorkspace(workspaceId)` or delete them, and
 explicitly delete the active secrets before retrying. An active-secret refusal has `reason: 'unsupported'`
 and is not retried automatically. Deleted
-secrets do not block workspace deletion, but still count toward the account's
-lifetime limit of 1000 secrets. If the platform cannot confirm the workspace is
+secrets do not block workspace deletion. One that a computer, credential gateway
+or egress proxy still uses keeps counting toward the account's limit of 1000
+secrets until nothing uses it; one nothing uses frees its place when it is
+deleted. If the platform cannot confirm the workspace is
 empty, the answer is an
 `UnavailableError` (503), also with nothing deleted; try again shortly.
 
@@ -4308,9 +4360,22 @@ next step:
 | `TRIAL_UNAVAILABLE` | 503 | Trials are paused and nothing was used up. It does not clear in seconds. |
 | `STORAGE_OVER_PLAN` | 402 | The account stores more than its plan includes, past the notice period after a plan change: computers cannot be started or restored until it fits. Final until then: delete computers or snapshots you no longer need, or choose a larger plan. |
 | `MACOS_LICENCE_REQUIRED` | 403 | A macOS computer on an account that has not accepted Apple's macOS licence. An owner accepts it on the Billing page; then send the call again. |
+| `MACOS_PLAN_REQUIRED` | 403 | Starting, restoring or resuming a macOS computer on a plan macOS does not run on (it runs only on pay as you go). Nothing was started. Final until the account's plan changes; a computer already running is not stopped. |
+| `store_not_encrypted` | 409 | A create, clone or build refused because new computers are made only on hosts verified as encrypting their storage, and the one it needed is not verified right now. Nothing was done and the source is unchanged; a later retry may work. |
 
-A 503 answering a change usually means its outcome is unknown. The last two are the
-exception, and `trialUnavailable(err)` recognises them: the call was refused before
+The account's policy switches (see [Account policy](#account-policy)) have
+codes of their own, all on a 403 (`PermissionDeniedError`):
+
+| `code` | What it means, and what to do |
+|---|---|
+| `MFA_REQUIRED` | The account requires two-factor authentication and the person this credential acts for has not set it up. It arrives with `reason: 'revoked'`, but no new key helps: they set it up in the dashboard, under Settings, Security, and the same credential works again. |
+| `AGENT_DISABLED_BY_POLICY` | The built-in agent is off for the account (`disableAgent`). Nothing was sent to a model provider. An owner can turn it back on, unless Mandala set it. |
+| `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY` | Snapshot schedules are off for the account (`disableSnapshotSchedules`). Manual snapshots still work, and a schedule can still be deleted. |
+| `POLICY_LOCKED` | `updatePolicy()` tried to turn off a switch Mandala set (`lockedByOperator`). Nothing in the request was applied; only Mandala support can turn it off. |
+| `MFA_NOT_ENROLLED` | `updatePolicy({ requireMfa: true })` from an owner who has no second factor themselves. Nothing was applied: set it up first, in Settings under Security. |
+
+A 503 answering a change usually means its outcome is unknown. `TRIAL_FULL` and
+`TRIAL_UNAVAILABLE` are the exception, and `trialUnavailable(err)` recognises them: the call was refused before
 it was sent anywhere, so there is nothing to look for or clean up. `isTransient`
 still answers false, because only one of them clears soon and sending a create again
 is your decision.
@@ -4730,8 +4795,10 @@ platform refuses it (`conflict`, 409) saying how many, and nothing is deleted or
 revoked. Move its computers with `computers move COMPUTER --workspace ID` or delete them,
 and explicitly delete its active secrets first. A secret refusal preserves
 `reason: "unsupported"` in `--json` output and is not retried automatically.
-Deleted secrets do not block workspace deletion,
-but still count toward the account's lifetime limit of 1000 secrets. An id the
+Deleted secrets do not block workspace deletion. One that a computer,
+credential gateway or egress proxy still uses keeps counting toward the
+account's limit of 1000 secrets until nothing uses it; one nothing uses frees
+its place when it is deleted. An id the
 key cannot see is `not_found`, the same as one that does not exist.
 
 #### A default workspace per profile

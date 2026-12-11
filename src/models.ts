@@ -3591,6 +3591,15 @@ export type WebhookDelivery = {
    * or has lost their seat, with {@link lastError} `paused: the person this
    * subscription answers for is suspended` — see {@link Webhook.enabled}). A
    * dropped delivery is never sent.
+   *
+   * Events dropped while the queue is full are ONE `dropped` delivery per
+   * stretch, for the first of them, whose {@link lastError} counts them once
+   * there is more than one: `queue full: N events dropped`. Match on the
+   * `queue full` prefix, and read the count rather than counting rows.
+   *
+   * Finished deliveries (`delivered`, `exhausted`, `dropped`) are kept for
+   * seven days after they were queued, and at most the newest 200 in each of
+   * those states per subscription, whichever ends first.
    */
   state: string;
   /** How many times it has been sent. Eight is the last. */
@@ -3605,8 +3614,10 @@ export type WebhookDelivery = {
    * One line about the newest failure — for example `timeout`, `dns`,
    * `refused`, `reset`, `unreachable`, `tls`, `redirect`, `address refused` or
    * `status NNN`. AN OPEN SET: other values are possible, so show it rather
-   * than switch on it. A `dropped` delivery says why it was dropped. Absent
-   * after a success and before any attempt.
+   * than switch on it. A `dropped` delivery says why it was dropped; one
+   * dropped at a full queue reads `queue full`, or `queue full: N events
+   * dropped` when it stands for a stretch of N. Absent after a success and
+   * before any attempt.
    */
   lastError?: string;
   /** When the 2xx came back. */
@@ -3810,6 +3821,11 @@ export function toSshAccess(d: Record<string, unknown>): SshAccess {
  * Whether programs on one computer may fetch a guest token: a short-lived bearer
  * token, fetched from inside the computer, that calls this API for that
  * computer only, so no API key has to sit on its disk.
+ *
+ * A guest token may not run commands (`exec`), send input, write or upload
+ * files, open browser connections or change SSH access (403). It ends early
+ * when an API key or connected app that could reach the computer is revoked or
+ * the key expires, and none is issued there for ten minutes after.
  */
 export type GuestTokenSetting = {
   /** Whether programs on the computer may fetch a guest token. On by default. */
@@ -4424,7 +4440,12 @@ export type SecretList = {
     valueMaxBytes: number;
     /** How many the account may hold at once, across every workspace. Deleting one frees a place. */
     activePerAccount: number;
-    /** How many the account may ever create, deleted ones included. Deleting does not free a place. */
+    /**
+     * How many the account may hold counting deleted secrets still kept. A
+     * secret nothing uses is removed when it is deleted and frees its place at
+     * once; one a computer, credential gateway or egress proxy still uses keeps
+     * counting until nothing uses it any more.
+     */
     createdPerAccount: number;
   };
   raw: Record<string, unknown>;
@@ -5839,6 +5860,99 @@ export function toAccountClosureCancelled(
   const renewal = closure.raw.renewal;
   if (typeof renewal !== 'string' || !renewal) unread('renewal', 'a nonempty string');
   return { ...closure, status: 'none', renewal: renewal as string };
+}
+
+// --- account policy -------------------------------------------------------
+
+/** One of the account's policy switches, by its wire name. An open set: the platform may add one. */
+export type AccountPolicySwitch =
+  | 'disable_agent'
+  | 'disable_snapshot_schedules'
+  | 'require_mfa'
+  | (string & {});
+
+/**
+ * The account's policy switches: {@link Account.policy}. Every switch is a
+ * restriction, `true` is on, and it applies to everyone on the account, every
+ * API key and every connected app.
+ */
+export type AccountPolicy = {
+  /**
+   * The built-in agent is off for the whole account, in every mode (funded and
+   * with your own model key, background and scheduled runs, continuing a
+   * thread, the dashboard). Each is refused with a `PermissionDeniedError`
+   * whose `code` is `AGENT_DISABLED_BY_POLICY`, before anything is sent to a
+   * model provider. Threads and runs already kept stay readable and deletable.
+   */
+  disableAgent: boolean;
+  /**
+   * Snapshot schedules are off for the whole account: setting one is refused
+   * with `code` `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY`, and the schedules
+   * already set take no snapshots. They are kept, and resume when this is
+   * turned off. Manual snapshots still work.
+   */
+  disableSnapshotSchedules: boolean;
+  /**
+   * Everyone on the account needs two-factor authentication to use it. A
+   * member without it is refused on this account, by every credential acting
+   * with their role, with a 403 whose `code` is `MFA_REQUIRED`, until they set
+   * it up. Their other accounts are not affected.
+   */
+  requireMfa: boolean;
+  /**
+   * The switches Mandala set for this account (for an account under a
+   * data-handling agreement). An owner cannot turn these off; Mandala support
+   * can.
+   */
+  lockedByOperator: AccountPolicySwitch[];
+  /**
+   * Switches set but not yet in force on every host, each with how many hosts
+   * have not confirmed it; `{}` when nothing is waiting. Only
+   * `disable_snapshot_schedules` can appear today: a host that could not be
+   * reached when it moved keeps its previous setting until it is. Read the
+   * policy again to see it clear.
+   */
+  pending: Record<string, number>;
+  raw: Record<string, unknown>;
+};
+
+/**
+ * Decode the account's policy, refusing rather than guessing.
+ *
+ * Strict on every documented field: a caller reads this to know whether a
+ * restriction is in force, and a switch this SDK could not read handed back
+ * as `false` would be a fact nobody stated. Unknown extra fields are kept in
+ * `raw`.
+ */
+export function toAccountPolicy(value: unknown, method: string, path: string): AccountPolicy {
+  const refuse = (field: string, expected: string): never => {
+    throw new MandalaError(
+      `expected the account policy from ${method} ${path}: ${field} must be ${expected}`,
+    );
+  };
+  if (!isRecord(value)) return refuse('the response', 'an object');
+  const d = value;
+  const flag = (field: string): boolean =>
+    typeof d[field] === 'boolean' ? (d[field] as boolean) : refuse(field, 'a boolean');
+  const locked = d.locked_by_operator;
+  if (!Array.isArray(locked) || !locked.every((n) => typeof n === 'string' && n !== ''))
+    refuse('locked_by_operator', 'an array of switch names');
+  const pending = d.pending;
+  if (!isRecord(pending)) return refuse('pending', 'an object');
+  const counts: Record<string, number> = {};
+  for (const [name, n] of Object.entries(pending)) {
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1)
+      refuse(`pending.${name}`, 'a positive integer');
+    counts[name] = n as number;
+  }
+  return {
+    disableAgent: flag('disable_agent'),
+    disableSnapshotSchedules: flag('disable_snapshot_schedules'),
+    requireMfa: flag('require_mfa'),
+    lockedByOperator: [...(locked as string[])],
+    pending: counts,
+    raw: { ...d },
+  };
 }
 
 // --- audit log ------------------------------------------------------------

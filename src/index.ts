@@ -222,6 +222,8 @@ export type {
   AccountLimits,
   AccountPerComputer,
   AccountPlan,
+  AccountPolicy,
+  AccountPolicySwitch,
   AccountQuota,
   AccountRemaining,
   AccountUsage,
@@ -321,6 +323,7 @@ export type {
   WorkspaceMember,
 } from './models.js';
 export type {
+  AccountPolicyUpdateArgs,
   ActivitiesArgs,
   AgentRunListArgs,
   AgentScheduleListArgs,

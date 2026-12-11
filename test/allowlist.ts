@@ -240,11 +240,6 @@ export const UNIMPLEMENTED: ReadonlySet<string> = new Set([
   // here, and a second, worse OpenAI client inside this SDK would be a
   // maintenance obligation with no user.
   'POST chat/completions',
-  // The account's policy switches, new on the platform. Not wrapped yet: an
-  // owner sets them in the dashboard, and a caller who needs them from code can
-  // send the request directly until a release wraps them.
-  'GET account/policy',
-  'PATCH account/policy',
 ]);
 
 /**

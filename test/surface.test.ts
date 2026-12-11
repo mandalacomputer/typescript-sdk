@@ -625,6 +625,13 @@ async function exerciseEverything(client: Client): Promise<void> {
   // parameter or a body.
   await client.account.closure();
   await client.account.cancelClosure();
+  // The policy switches: the read, and a write of every switch.
+  await client.account.policy();
+  await client.account.updatePolicy({
+    disableAgent: true,
+    disableSnapshotSchedules: false,
+    requireMfa: true,
+  });
   // The audit log (OPL-7140): a bare page, then every filter and paging
   // parameter; the export in its default format, then every one it takes.
   await client.account.auditLog.list();
