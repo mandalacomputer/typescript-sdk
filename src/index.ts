@@ -448,7 +448,7 @@ export {
   WEBHOOK_TOLERANCE_S,
 } from './webhooks.js';
 
-export const VERSION = '0.31.0';
+export const VERSION = '0.32.0';
 
 export type {
   Artifact,
