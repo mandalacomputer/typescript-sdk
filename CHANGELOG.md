@@ -9,6 +9,45 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `client.account.policy()` and `client.account.updatePolicy()`: the account's
+  policy switches (`disableAgent`, `disableSnapshotSchedules`, `requireMfa`),
+  which switches Mandala set and only Mandala support can turn off
+  (`lockedByOperator`), and which are still reaching the hosts (`pending`).
+  Any role reads them; an owner with an account-wide credential changes them.
+  An unknown switch, a value that is not a boolean, or an update that sets
+  nothing is a `ValidationError` before anything is sent, and an answer whose
+  documented fields cannot be read is refused rather than guessed. The write
+  is never sent twice. New types `AccountPolicy`, `AccountPolicySwitch` and
+  `AccountPolicyUpdateArgs`.
+- The README's error-code tables list `MACOS_PLAN_REQUIRED` (403),
+  `store_not_encrypted` (409), and the policy codes `MFA_REQUIRED`,
+  `AGENT_DISABLED_BY_POLICY`, `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY`,
+  `POLICY_LOCKED` and `MFA_NOT_ENROLLED` (all 403).
+
+### Changed
+
+- Secrets: `limits.createdPerAccount` and the `secrets.create()` and
+  workspace-delete docs no longer describe a lifetime limit. The 1000 counts
+  deleted secrets still kept: one nothing uses frees its place when it is
+  deleted, and one a computer, credential gateway or egress proxy still uses
+  keeps counting until nothing uses it.
+- Webhooks: the `deliveries()` and `WebhookDelivery` docs say finished
+  deliveries are kept seven days and at most the newest 200 in each finished
+  state, so a `before` id can be pruned (400; start from the newest page), and
+  that events dropped at a full queue are one `dropped` row per stretch whose
+  `lastError` reads `queue full: N events dropped`. Match on the `queue full`
+  prefix.
+- Guest tokens: the README and `guestTokenSetting()` docs say a guest token
+  cannot run `exec`, send input, write or upload files, open a browser
+  connection or change SSH access (403), and that it ends early, with none
+  issued there for ten minutes, when an API key or connected app that could
+  reach the computer is revoked or the key expires.
+- The 0.30.0 entry for `Computer.diskEncrypted` is corrected: encrypted storage
+  is a platform-wide rule, not an account setting, and `store_not_encrypted`
+  is returned on a create, clone or build, not on a restore or move.
+
 ## [0.31.0] - 2026-12-10
 
 ### Added
@@ -61,9 +100,11 @@ This is the summary you read to decide whether to upgrade.
 - `Computer.diskEncrypted`: whether the computer's disk is on encrypted
   storage. `true` or `false` as the platform reports it, and `undefined` when
   it could not say (the computer's host was not reachable, or an older
-  platform). An account can require that its computers are stored only on
-  encrypted storage; a create, clone, restore, build or move that cannot meet
-  that is refused with `code` `store_not_encrypted`.
+  platform). New computers are made only on hosts verified as encrypting
+  their storage; a create, clone or build that cannot meet that is refused
+  (409) with `code` `store_not_encrypted`, and nothing is done. (Corrected:
+  this entry first described a per-account setting and listed restore and
+  move.)
 
 ## [0.29.0] - 2026-12-08
 

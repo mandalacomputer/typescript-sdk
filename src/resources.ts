@@ -38,6 +38,7 @@ import {
 import type {
   AccountClosure,
   AccountClosureCancelled,
+  AccountPolicy,
   AccountQuota,
   ApiKey,
   ApiKeyCreated,
@@ -84,6 +85,7 @@ import {
   str,
   toAccountClosure,
   toAccountClosureCancelled,
+  toAccountPolicy,
   toAccountQuota,
   toApiKey,
   toApiKeyCreated,
@@ -2276,6 +2278,57 @@ export class Account {
     const data = await this.#t.json('POST', P.ACCOUNT_CLOSURE_CANCEL, { signal: opts.signal });
     return toAccountClosureCancelled(data, 'POST', P.ACCOUNT_CLOSURE_CANCEL);
   }
+
+  /**
+   * The account's policy switches: restrictions an owner turns on for
+   * everyone on the account, every API key and every connected app
+   * (`disableAgent`, `disableSnapshotSchedules`, `requireMfa`). Any role can
+   * read them, so a member whose call was refused can see why.
+   *
+   * A switch in `lockedByOperator` was set by Mandala, and only Mandala
+   * support can turn it off. `pending` names a switch not yet in force on
+   * every host, with how many have not confirmed it.
+   */
+  async policy(opts: CallOptions = {}): Promise<AccountPolicy> {
+    const data = await this.#t.json('GET', P.ACCOUNT_POLICY, { signal: opts.signal });
+    return toAccountPolicy(data, 'GET', P.ACCOUNT_POLICY);
+  }
+
+  /**
+   * Turn policy switches on or off, and answer the policy as it now stands.
+   * Send only the switches you are changing; one you leave out is left as it
+   * is. An unknown switch, a value that is not `true` or `false`, or an update
+   * that sets nothing is a `ValidationError` before anything is sent.
+   *
+   * Owners only, with an account-wide credential. The refusals, all
+   * {@link PermissionDeniedError} (403):
+   * - `code` `POLICY_LOCKED`: the request turns off a switch Mandala set
+   *   (`lockedByOperator`). Nothing in it was applied.
+   * - `code` `MFA_NOT_ENROLLED`: turning `requireMfa` on needs two-factor
+   *   authentication set up for the person making the change first. Nothing
+   *   was applied.
+   * - no `code`: a member or viewer, or a key limited to a workspace or to
+   *   some computers, even an owner's.
+   *
+   * An {@link UnavailableError} (503) means the change could not be recorded
+   * on the audit trail, so nothing in it was applied; send it again. It is
+   * not retried for you.
+   *
+   * Turning `disableAgent` on stops a run already going at its next model
+   * call. Turning `disableSnapshotSchedules` on (or off) is in force on a host
+   * once that host confirms it: until every host running one of the account's
+   * computers has, the answer's `pending` counts the ones that have not. Read
+   * {@link Account.policy} again to see it clear. Every switch that moved is
+   * on the audit log as a `policy.changed` entry.
+   */
+  async updatePolicy(
+    args: P.AccountPolicyUpdateArgs,
+    opts: CallOptions = {},
+  ): Promise<AccountPolicy> {
+    const body = P.accountPolicyBody(args);
+    const data = await this.#t.json('PATCH', P.ACCOUNT_POLICY, { body, signal: opts.signal });
+    return toAccountPolicy(data, 'PATCH', P.ACCOUNT_POLICY);
+  }
 }
 
 /** One page of the audit log: filters, paging, and a signal to cancel the read. */
@@ -2638,8 +2691,8 @@ export class Webhooks {
    *
    * A test sent while the subscription's queue is full (10,000 deliveries not
    * yet finished) is still answered, but with a delivery already in state
-   * `dropped` and `lastError` `queue full`: it is never sent, so check `state`
-   * before waiting on it.
+   * `dropped` and a `lastError` that starts with `queue full`: it is never
+   * sent, so check `state` before waiting on it.
    */
   async test(webhookId: string, opts: CallOptions = {}): Promise<WebhookDelivery> {
     const path = P.webhookAction(webhookId, 'test');
@@ -2656,9 +2709,19 @@ export class Webhooks {
    * This is where an `exhausted` delivery shows up — nothing is dropped
    * silently — and where a receiver that logged a `webhook-id` it refused can
    * find out what it was. Finished deliveries are kept until seven days after
-   * they were queued; pending ones until they finish. A delivery exhausts about
-   * fourteen hours after it was queued, so on a busy subscription it is far
-   * from the newest: ask for `state: 'exhausted'`, or page back with `before`.
+   * they were queued, and at most the newest 200 in each finished state
+   * (`delivered`, `exhausted`, `dropped`), so on a busy subscription one can
+   * go within minutes; pending ones are kept until they finish. A delivery
+   * exhausts about fourteen hours after it was queued, so on a busy
+   * subscription it is far from the newest: ask for `state: 'exhausted'`, or
+   * page back with `before`. A `before` id pruned since the page it came from
+   * is refused with a 400 ({@link APIError}): start again from the newest
+   * page.
+   *
+   * Events dropped while the queue is full are one `dropped` delivery per
+   * stretch, for the first of them, whose `lastError` counts them:
+   * `queue full: N events dropped` (plain `queue full` for one). Match on the
+   * `queue full` prefix, and read the count from it rather than counting rows.
    *
    * The answer is a plain list. A page shorter than `limit` (100 when not
    * given) is the last one; otherwise pass the `id` of its last delivery as
@@ -2963,8 +3026,11 @@ export class Secrets {
    *
    * A name already taken in the scope is a {@link ConflictError}; replace that
    * secret instead. Two limits are answered 400 ({@link APIError}): how many the
-   * account holds at once, and how many it may ever create — {@link list}
-   * reports both.
+   * account holds at once, and how many it holds counting deleted secrets
+   * still kept — {@link list} reports both. A deleted secret nothing uses frees
+   * its place at once; one a computer, credential gateway or egress proxy
+   * still uses keeps counting until nothing uses it, so at the second limit
+   * delete secrets you no longer need, or unbind deleted ones still in use.
    */
   async create(args: P.SecretCreateArgs, opts: CallOptions = {}): Promise<Secret> {
     const data = await this.#t.json('POST', P.SECRETS, {
@@ -3387,8 +3453,10 @@ export class Workspaces {
    * to another workspace in the dashboard or delete them, and explicitly delete
    * the active secrets before retrying.
    * An active-secret refusal has `reason: 'unsupported'` and is not retried
-   * automatically. Deleted secrets do not block workspace deletion, but still
-   * count toward the account's lifetime limit of 1000 secrets. If the
+   * automatically. Deleted secrets do not block workspace deletion. One that a
+   * computer, credential gateway or egress proxy still uses keeps counting
+   * toward the account's limit of 1000 secrets until nothing uses it; one
+   * nothing uses frees its place when it is deleted. If the
    * platform cannot confirm the workspace is empty, the answer is an
    * `UnavailableError` (503), also with nothing deleted; try again shortly. On
    * success every API key confined to the workspace is REVOKED in the same

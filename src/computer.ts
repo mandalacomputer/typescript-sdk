@@ -6559,6 +6559,13 @@ export class Computer {
    * role. A copy taken off the computer still works from anywhere until it
    * expires or is revoked, so it is a credential. Anyone on the account may
    * read this setting.
+   *
+   * A guest token may not run a command (`exec`), send input, write or
+   * upload a file, open or renew a browser connection, or change SSH access:
+   * each is a `PermissionDeniedError` (403, no `reason`). Use an API key
+   * for those. A token also ends early when an API key or connected app that
+   * could reach the computer is revoked or the key expires, and no new one is
+   * issued there for ten minutes after.
    */
   async guestTokenSetting(opts: CallOptions = {}): Promise<GuestTokenSetting> {
     const path = P.computerAction(this.id, 'guest-token');

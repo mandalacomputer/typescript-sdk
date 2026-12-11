@@ -60,6 +60,64 @@ export const ACCOUNT_AUDIT_EXPORT = 'account/audit/export';
 export const ACCOUNT_CLOSURE = 'account/closure';
 /** Cancels a scheduled closure. Takes no body. Owners only, with an account-wide credential. */
 export const ACCOUNT_CLOSURE_CANCEL = 'account/closure/cancel';
+/** The account's policy switches: any role reads them, an owner changes them. */
+export const ACCOUNT_POLICY = 'account/policy';
+
+/**
+ * What {@link accountPolicyBody} sends: the switches to change, each `true`
+ * (on) or `false` (off). A switch left out is left as it is.
+ */
+export type AccountPolicyUpdateArgs = {
+  /** Turn the built-in agent off (`true`) or back on (`false`) for the whole account. */
+  disableAgent?: boolean;
+  /** Turn snapshot schedules off (`true`) or back on (`false`) for the whole account. */
+  disableSnapshotSchedules?: boolean;
+  /**
+   * Require two-factor authentication of everyone on the account (`true`), or
+   * stop requiring it (`false`). Turning it on needs it set up for yourself first.
+   */
+  requireMfa?: boolean;
+};
+
+const ACCOUNT_POLICY_FIELDS: Readonly<Record<string, string>> = {
+  disableAgent: 'disable_agent',
+  disableSnapshotSchedules: 'disable_snapshot_schedules',
+  requireMfa: 'require_mfa',
+};
+
+/**
+ * The body of `PATCH account/policy`. Strict: an argument that is not one of
+ * the three switches, or a value that is not `true` or `false`, is refused
+ * before anything is sent, as the platform would refuse it. A misspelt switch
+ * dropped quietly would leave an owner believing a restriction is on. An
+ * `undefined` value is left out, like an absent one; an update that sets
+ * nothing is refused.
+ */
+export function accountPolicyBody(args: AccountPolicyUpdateArgs): Record<string, boolean> {
+  if (!isRecord(args)) {
+    throw new ValidationError(`policy arguments must be an object (got ${typeof args})`);
+  }
+  const body: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(args)) {
+    const wire = Object.hasOwn(ACCOUNT_POLICY_FIELDS, key) ? ACCOUNT_POLICY_FIELDS[key] : undefined;
+    if (wire === undefined) {
+      throw new ValidationError(
+        `unknown policy ${JSON.stringify(key)}: give disableAgent, disableSnapshotSchedules or requireMfa`,
+      );
+    }
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') {
+      throw new ValidationError(`${key} must be true or false (got ${typeof value})`);
+    }
+    body[wire] = value;
+  }
+  if (!Object.keys(body).length) {
+    throw new ValidationError(
+      'nothing to update: give at least one of disableAgent, disableSnapshotSchedules, requireMfa',
+    );
+  }
+  return body;
+}
 /**
  * How long automatic snapshots are kept — the plan's retention window.
  *

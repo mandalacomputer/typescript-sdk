@@ -646,6 +646,15 @@ export const ACCOUNT_CLOSURE_NONE = {
 /** What `POST account/closure/cancel` answers. */
 export const ACCOUNT_CLOSURE_CANCELLED = { ...ACCOUNT_CLOSURE_NONE, renewal: 'restored' };
 
+/** `GET account/policy` with one switch Mandala set and one still reaching the hosts. */
+export const ACCOUNT_POLICY = {
+  disable_agent: true,
+  disable_snapshot_schedules: true,
+  require_mfa: false,
+  locked_by_operator: ['disable_agent'],
+  pending: { disable_snapshot_schedules: 2 },
+};
+
 /** A refusal that carries the platform's machine-readable `code`. */
 export const codedError = (status: number, code: string, error: string): Response =>
   new Response(JSON.stringify({ error, code }), {
@@ -1387,6 +1396,7 @@ export const anyRoute: Responder = (call) => {
   // what became of renewal.
   if (path === '/account/closure') return json(ACCOUNT_CLOSURE_SCHEDULED);
   if (path === '/account/closure/cancel') return json(ACCOUNT_CLOSURE_CANCELLED);
+  if (path === '/account/policy') return json(ACCOUNT_POLICY);
   if (path === '/account/audit/export') return auditLogExport(call.query.format);
   // The secret is on exactly two answers, and a mock that put it on every one
   // would let a decoder that read it off a GET pass. The delete is an ack, and
