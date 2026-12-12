@@ -2129,6 +2129,24 @@ describe('snapshots', () => {
     },
   );
 
+  it('keeps the key and the operation when Ctrl-C ends the wait for an accepted restore (OPL-6761)', async () => {
+    const op = 'op_0123456789abcdef01234567';
+    const h = harness((call) =>
+      call.path.endsWith('/restore')
+        ? json({ ok: true, operation_id: op }, { status: 202 })
+        : new Promise<Response>(() => {}),
+    );
+    const pending = h.run(['snapshots', 'restore', 'snapshot-8', '--idempotency-key', 'k-sigint']);
+    await vi.waitFor(() => expect(h.rec.calls).toHaveLength(2));
+    process.emit('SIGINT');
+    const result = await pending;
+    expect(result.code).toBe(130);
+    const error = result.frames.at(-1).error;
+    expect(error.code).toBe('cancelled');
+    expect(error.idempotency_key).toBe('k-sigint');
+    expect(error.operation_id).toBe(op);
+  });
+
   it('reads builds, one build, its progress and the template schema', async () => {
     const h = harness();
     const listed = await h.run(['builds', 'list', '--allow-partial']);

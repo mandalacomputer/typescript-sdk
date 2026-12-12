@@ -16,6 +16,7 @@ import {
   OperationFailedError,
   TimeoutError,
   ValidationError,
+  WaitCancelledError,
 } from '../src/index.js';
 import {
   anyRoute,
@@ -618,6 +619,84 @@ describe('snapshots.restore, answered early (OPL-6761)', () => {
     expect(pollRefused).toBeInstanceOf(NotFoundError);
     expect(pollRefused.idempotencyKey).toBe('k-404');
     expect(pollRefused.operationId).toBe(RESTORE_OP);
+  });
+
+  describe('cancelled after the platform accepted it', () => {
+    const stillRunning = { ...restoreOp, state: 'running', finished_at: null };
+
+    it('keeps the key and the operation on an abort during a poll', async () => {
+      const controller = new AbortController();
+      const { client } = sdk((call) => {
+        if (call.method === 'POST') return accepted();
+        queueMicrotask(() => controller.abort());
+        return new Promise<Response>(() => {});
+      });
+      const err = await client.snapshots
+        .restore('snap-1', { idempotencyKey: 'k-abort', signal: controller.signal, pollMs: 1 })
+        .catch((e) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(err.name).toBe('AbortError');
+      expect(err.idempotencyKey).toBe('k-abort');
+      expect(err.operationId).toBe(RESTORE_OP);
+    });
+
+    it('keeps them on an abort during the sleep between polls', async () => {
+      const controller = new AbortController();
+      const { rec, client } = sdk((call) => {
+        if (call.method === 'POST') return accepted();
+        setTimeout(() => controller.abort(), 5);
+        return json(stillRunning);
+      });
+      const err = await client.snapshots
+        .restore('snap-1', { signal: controller.signal, pollMs: 60_000 })
+        .catch((e) => e);
+      expect(rec.routes().filter(([m]) => m === 'GET')).toHaveLength(1);
+      expect(err).toBe(controller.signal.reason);
+      expect(err.idempotencyKey).toBe(rec.calls[0]!.headers['Idempotency-Key']);
+      expect(err.operationId).toBe(RESTORE_OP);
+    });
+
+    it('keeps them on a caller-provided AbortSignal.timeout', async () => {
+      const signal = AbortSignal.timeout(30);
+      const { client } = sdk((call) => (call.method === 'POST' ? accepted() : json(stillRunning)));
+      const err = await client.snapshots
+        .restore('snap-1', { idempotencyKey: 'k-timeout', signal, pollMs: 5 })
+        .catch((e) => e);
+      expect(err).toBe(signal.reason);
+      expect(err.name).toBe('TimeoutError');
+      expect(err.idempotencyKey).toBe('k-timeout');
+      expect(err.operationId).toBe(RESTORE_OP);
+    });
+
+    it('keeps them on a custom object reason, and wraps a primitive or frozen one', async () => {
+      const custom = { why: 'shutting down' };
+      const frozen = Object.freeze({ why: 'frozen' });
+      for (const reason of [custom, 'stop', 42, frozen]) {
+        const controller = new AbortController();
+        const { client } = sdk((call) => {
+          if (call.method === 'POST') return accepted();
+          setTimeout(() => controller.abort(reason), 5);
+          return json(stillRunning);
+        });
+        const err = await client.snapshots
+          .restore('snap-1', {
+            idempotencyKey: 'k-custom',
+            signal: controller.signal,
+            pollMs: 60_000,
+          })
+          .catch((e) => e);
+        if (reason === custom) {
+          expect(err).toBe(custom);
+        } else {
+          expect(err).toBeInstanceOf(WaitCancelledError);
+          expect(err).toBeInstanceOf(MandalaError);
+          expect(err.name).toBe('AbortError');
+          expect(err.cause).toBe(reason);
+        }
+        expect(err.idempotencyKey).toBe('k-custom');
+        expect(err.operationId).toBe(RESTORE_OP);
+      }
+    });
   });
 
   it('times out on a restore still running, and checks its wait options before sending', async () => {

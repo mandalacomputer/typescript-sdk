@@ -186,6 +186,7 @@ export {
   trialUnavailable,
   UnavailableError,
   ValidationError,
+  WaitCancelledError,
 } from './errors.js';
 export type {
   ComputerEvent,

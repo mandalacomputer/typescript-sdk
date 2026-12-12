@@ -3621,8 +3621,12 @@ or ran: read the operation, and if you send the restore again, send it with
 second restore. An acceptance that names no operation cannot be waited on, so
 with `wait` on it throws `AcceptedUnconfirmedError` (`code`
 `accepted_unconfirmed`), with the answer in `raw` and the key in
-`idempotencyKey`: read the computer for how the restore ended. The CLI exits
-non-zero for each of these and prints the key and the operation.
+`idempotencyKey`: read the computer for how the restore ended. Cancelling the
+wait with `signal` stops the waiting, not the restore: the rejection is the
+signal's reason with the same two fields on it, or, for a reason they cannot be
+set on (a string, a frozen object), a `WaitCancelledError` named `AbortError`
+with the reason as `cause`. The CLI exits non-zero for each of these (130 for
+Ctrl-C) and prints the key and the operation.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
 is what works there, because a restore puts the disk back on a source that no

@@ -35,6 +35,7 @@ import {
   TimeoutError,
   type UnavailableError,
   ValidationError,
+  WaitCancelledError,
 } from './errors.js';
 import type {
   AccountClosure,
@@ -1033,6 +1034,42 @@ const deleteTimeoutText = (w: {
 const SNAP_RESTORE_WAIT_MS = 2_700_000;
 const SNAP_RESTORE_POLL_MS = 2_000;
 
+/**
+ * `err`, carrying the idempotency key and operation of a restore the platform
+ * accepted, so the caller can find out how it ended without starting another.
+ *
+ * Fields already set are kept. An object they cannot be set on is returned as
+ * it is, unless the wait was cancelled: then it is wrapped in a
+ * {@link WaitCancelledError}, which is what a cancellation with a primitive or
+ * frozen reason needs to carry them at all.
+ */
+function withRestoreRecovery(
+  err: unknown,
+  idempotencyKey: string,
+  operationId: string,
+  cancelled: boolean,
+): unknown {
+  if ((typeof err === 'object' && err !== null) || typeof err === 'function') {
+    const target = err as { idempotencyKey?: unknown; operationId?: unknown };
+    try {
+      if (target.idempotencyKey === undefined) target.idempotencyKey = idempotencyKey;
+      if (target.operationId === undefined) target.operationId = operationId;
+    } catch {
+      // A frozen object in strict mode, or a setter that refuses: fall through.
+    }
+    if (target.idempotencyKey !== undefined && target.operationId !== undefined) return err;
+  }
+  if (!cancelled) return err;
+  const wrapped = new WaitCancelledError(
+    `the wait for restore operation ${operationId} was cancelled; the restore was accepted ` +
+      'and may still be running',
+    { cause: err },
+  );
+  wrapped.idempotencyKey = idempotencyKey;
+  wrapped.operationId = operationId;
+  return wrapped;
+}
+
 /** Whether an operation id from an answer is one a wait can be sent for. */
 const isUsableOperationId = (id: string): boolean => {
   try {
@@ -1212,6 +1249,11 @@ export class Snapshots {
    * operation, and if the call is sent again, send it under that key, never a
    * new one, which would start a second restore.
    *
+   * Cancelling with `signal` stops the wait, not the restore, and rejects with
+   * the signal's reason carrying the same two fields. A reason they cannot be
+   * set on — a primitive or a frozen object — is wrapped in
+   * {@link WaitCancelledError} (named `AbortError`, the reason as `cause`).
+   *
    * The returned `operationId` names the operation the platform recorded for
    * the restore. It is absent where none could be recorded; on an ack with
    * `running: false` the restore happened either way.
@@ -1258,11 +1300,15 @@ export class Snapshots {
       // restore failing, a poll that could not be read — leaves the caller
       // holding a call that ran. The key and the operation are how to find out
       // how it ended without starting another.
-      if (err instanceof MandalaError) {
-        err.idempotencyKey ??= key;
-        err.operationId ??= operationId;
-      }
-      throw err;
+      //
+      // A CANCELLATION is no different: aborting the signal stops the wait,
+      // never the restore. What it rejects with is the signal's reason — an
+      // `AbortError`, a `TimeoutError` from `AbortSignal.timeout()`, or
+      // whatever the caller aborted with — and that is kept, with the two
+      // fields put on it. A reason they cannot be put on (a primitive, a frozen
+      // object) is wrapped in {@link WaitCancelledError}, named `AbortError`
+      // and with the reason as its `cause`.
+      throw withRestoreRecovery(err, key, operationId, signal?.aborted === true);
     }
     return { ...ack, running: false };
   }

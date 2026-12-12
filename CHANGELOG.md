@@ -27,6 +27,12 @@ This is the summary you read to decide whether to upgrade.
   restore's `operationId` and the `idempotencyKey` it was sent with, so a
   resend uses the same key rather than starting a second restore. The CLI's
   error output keeps both, including for `operation_failed`.
+- Cancelling `snapshots.restore()`'s wait with its `signal` after the platform
+  accepted the restore stops the wait, not the restore, and rejects with the
+  signal's reason carrying the same `idempotencyKey` and `operationId`. A
+  reason they cannot be set on (a primitive or a frozen object) is wrapped in
+  the new `WaitCancelledError`, named `AbortError`, with the reason as
+  `cause`. The CLI's Ctrl-C output (exit 130) keeps both.
 - CLI: `snapshots restore` takes `--no-wait`, `--timeout-ms` and `--poll-ms`
   like `snapshots create` and `delete`, and prints `running` and `waited`.
 

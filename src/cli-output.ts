@@ -29,6 +29,7 @@ import {
   UnavailableError,
   ValidationError,
 } from './errors.js';
+import { isRecord } from './paths.js';
 
 /**
  * 2 since every key the CLI writes became snake_case, the envelope's own
@@ -238,13 +239,19 @@ export function errorInfo(error: unknown): {
   operation_id?: string;
   upload_id?: string;
 } {
-  if (error instanceof CliError)
+  if (error instanceof CliError) {
+    // A cancelled wait for a call already accepted names its key and operation
+    // in its details; they go where every other error puts them too.
+    const held = isRecord(error.details) ? error.details : {};
     return {
       code: error.code,
       message: error.message,
       ...(error.details === undefined ? {} : { details: snakeKeys(error.details) }),
       ...(error.usage === undefined ? {} : { usage: error.usage }),
+      ...(typeof held.idempotencyKey === 'string' ? { idempotency_key: held.idempotencyKey } : {}),
+      ...(typeof held.operationId === 'string' ? { operation_id: held.operationId } : {}),
     };
+  }
   if (error instanceof ValidationError)
     return {
       code: 'invalid_arguments',
