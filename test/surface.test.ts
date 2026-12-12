@@ -416,6 +416,11 @@ async function exerciseEverything(client: Client): Promise<void> {
     { type: 'screenshot' },
   ]);
   await c.inputBatch([{ type: 'wait' }], { context: true });
+  // The screen after a batch (OPL-7059): the settle and every shape name.
+  await c.inputBatch([{ type: 'wait' }], {
+    screenshot: { settleMs: 0, scale: 0.5, format: 'jpeg', quality: 60 },
+  });
+  await c.inputBatch([{ type: 'wait' }], { screenshot: { width: 640 } });
   await c.holdKey(['shift'], 1);
   await c.wait(1);
   await c.cursorPosition();

@@ -427,6 +427,13 @@ export const PARAMETERS: ReadonlyMap<string, readonly string[]> = new Map([
       // A click's repeat count and the post-action window context (OPL-5472).
       'body:count',
       'query:context',
+      // The screen after a batch, in its answer (OPL-7059).
+      'query:screenshot',
+      'query:settle_ms',
+      'query:w',
+      'query:scale',
+      'query:format',
+      'query:quality',
     ],
   ],
   [
