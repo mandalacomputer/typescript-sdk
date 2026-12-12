@@ -560,6 +560,26 @@ export type VncConnect = {
    * to end. {@link said} is that rule — true only where the wire said so.
    */
   clipboard: boolean;
+  /**
+   * Whether this computer's sockets — {@link url}, {@link viewUrl},
+   * {@link terminalUrl} and {@link eventsUrl} — also accept their credential
+   * in a `Sec-WebSocket-Protocol` entry instead of the URL.
+   *
+   * When it is true, open the socket URL with its `token` query parameter
+   * removed (every other parameter stays) and offer two subprotocols: the
+   * socket's own — `binary` for the desktop, `mandala.v1` for the terminal and
+   * the event stream — and `mandala.auth.` followed by the credential (the
+   * `token` value; for the desktop that is {@link token} or {@link viewToken})
+   * as base64url without padding. The server answers with the socket's own
+   * protocol and never echoes the credential. A URL that still carries `token`
+   * keeps working, and then the entry is ignored.
+   *
+   * `false` when the platform does not send it, and then only the URL form
+   * works: offering a subprotocol nobody answers fails the handshake.
+   * {@link Computer.events} and `mandala terminal` read this and choose the
+   * form for you.
+   */
+  subprotocolAuth: boolean;
   raw: Record<string, unknown>;
 };
 
@@ -586,6 +606,7 @@ export function toVncConnect(d: unknown): VncConnect | undefined {
     terminalUrl: str(d.terminal_url),
     eventsUrl: str(d.events_url),
     clipboard: said(d.clipboard),
+    subprotocolAuth: said(d.subprotocol_auth),
     raw: { ...d },
   };
 }
@@ -617,6 +638,16 @@ export function toVncConnect(d: unknown): VncConnect | undefined {
  */
 export function vncEventsUrl(d: unknown): string {
   return isRecord(d) ? str(d.events_url) : '';
+}
+
+/**
+ * Whether a raw connect surface says its sockets take the credential in a
+ * subprotocol entry; see {@link VncConnect.subprotocolAuth}. Read off the raw
+ * surface for {@link vncEventsUrl}'s reason, so that the flag always comes from
+ * the same answer as the URL it is about.
+ */
+export function vncSubprotocolAuth(d: unknown): boolean {
+  return isRecord(d) && said(d.subprotocol_auth);
 }
 
 export type Template = {

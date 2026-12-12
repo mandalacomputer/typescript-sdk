@@ -81,6 +81,7 @@ import {
   type ComputerEvent,
   ComputerEvents,
   type EventStreamOptions,
+  type EventUrl,
   RUNNING_REFUSALS_TO_SETTLE,
   refusedWhileRunning,
   STREAM_FRAME_TYPES,
@@ -176,6 +177,7 @@ import {
   toWindowResult,
   unmatchableRows,
   vncEventsUrl,
+  vncSubprotocolAuth,
   WIRE,
   windowContradiction,
   wire,
@@ -3642,7 +3644,7 @@ export class Computer {
    * restart — and a restart is one of the ordinary reasons the socket dropped.
    * A reconnect over the old URL is a 401 that looks like a bug in the stream.
    */
-  async #eventsUrl(signal?: AbortSignal): Promise<string> {
+  async #eventsUrl(signal?: AbortSignal): Promise<EventUrl> {
     try {
       await this.refresh({ signal });
     } catch (err) {
@@ -3663,7 +3665,9 @@ export class Computer {
     // unreachable-host branch below and reconnected against it forever, with
     // `maxRetries` defaulting to never give up (OPL-4215).
     const url = this.vnc?.eventsUrl || vncEventsUrl(this.#data.vnc);
-    if (url) return url;
+    // From the same answer as the URL, so the form always matches the host
+    // that URL points at.
+    if (url) return { url, subprotocolAuth: vncSubprotocolAuth(this.#data.vnc) };
     if (!P.isRecord(this.#data.vnc)) {
       // A key that expires is answered every computer without the desktop
       // credentials this URL is made of, however the computer is doing, so no

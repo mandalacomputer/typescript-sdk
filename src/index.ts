@@ -197,6 +197,7 @@ export type {
   EventSocketFactory,
   EventSource,
   EventStreamOptions,
+  EventUrl,
   EventUrlSource,
   Hello,
   WatchedTree,

@@ -37,6 +37,7 @@ import { redact, terminalSafe } from './cli-output.js';
 import { type CliIO, runtime } from './cli-runtime.js';
 import type { Computer } from './computer.js';
 import { CreateOnlyConflictError, FileExistsError } from './errors.js';
+import { MANDALA_SOCKET_PROTOCOL, socketTarget } from './socket-auth.js';
 
 /**
  * The whole guest-side scrollback is smaller than this; anything bigger in one
@@ -571,7 +572,10 @@ async function cmdTerminal(target: string, session: string, io: CliIO): Promise<
   // whatever the URL said.
   const fd = terminalFd();
   const size = fd === undefined ? undefined : terminalSize(fd);
-  return interact(terminalSessionUrl(vnc.terminalUrl, session, size));
+  // The credential moves into the handshake where this computer's sockets take
+  // it there; the session and size stay in the URL either way.
+  const socket = socketTarget(vnc.terminalUrl, MANDALA_SOCKET_PROTOCOL, vnc.subprotocolAuth);
+  return interact(terminalSessionUrl(socket.url, session, size), { protocols: socket.protocols });
 }
 
 /**
@@ -596,12 +600,15 @@ export async function interact(
     maxQueuedBytes = MAX_QUEUED_OUTPUT,
     drainTimeoutMs = EXIT_DRAIN_MS,
     measureTerminal = terminalFd,
+    protocols = undefined as string[] | undefined,
   } = {},
 ): Promise<number> {
   if (typeof WebSocket === 'undefined') {
     die('this Node has no global WebSocket — mandala terminal needs Node 22 or newer');
   }
-  const ws = new WebSocket(url);
+  // `protocols` carries the credential when it is set (see socket-auth.ts), so
+  // it is handed to the constructor and to nothing else.
+  const ws = protocols ? new WebSocket(url, protocols) : new WebSocket(url);
   ws.binaryType = 'arraybuffer';
 
   // The terminal this session is sized from, which is not necessarily the one

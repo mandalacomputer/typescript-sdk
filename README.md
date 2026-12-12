@@ -1210,9 +1210,14 @@ promoted onto the event: `window`, `windowId`, `pid`, `exitCode`, `lost`,
 `selection`, `watch`, `path`, `kind`, `dir`, `armed`, `lostReason`, `status`,
 `previous`, `idleSeconds`, `oldestCursor`, `detail`.
 
-When connecting your own WebSocket client, use the exact returned `events_url`,
-including its desktop capability. A REST Bearer key alone is insufficient; a
-REST call to the events path returns guidance to use `events_url`.
+When connecting your own WebSocket client, use the returned `events_url`,
+including its desktop capability — in the URL as returned, or, where
+`vnc.subprotocolAuth` is true, moved into the handshake as described under
+[Showing somebody the desktop](#showing-somebody-the-desktop). A REST Bearer
+key alone is insufficient; a REST call to the events path returns guidance to
+use `events_url`. `events()` opens the socket itself and moves the credential
+out of the URL where the computer allows it; a `webSocket` factory you pass is
+handed only a URL, so a stream opened through one keeps the credential in it.
 
 **It keeps your place.** Every event carries an opaque cursor, and the position
 after the last event you actually *consumed* is what a reconnect resumes from —
@@ -3020,6 +3025,30 @@ the client asking politely:
 
 Neither is your API key, which is every computer on the account, forever. Both
 end when the computer restarts.
+
+**`vnc.subprotocolAuth` says the credential can stay out of the URL.** Every
+socket URL above carries its credential in a `token` query parameter, which
+keeps working. Where `subprotocolAuth` is true, the computer's sockets also
+accept it in the handshake instead: open the URL with `token` removed (keep
+every other parameter) and offer two subprotocols, the socket's own — `binary`
+for `url` and `viewUrl`, `mandala.v1` for `terminalUrl` and `eventsUrl` — and
+`mandala.auth.` followed by the credential as base64url without padding:
+
+```ts
+const b64url = (s: string) =>
+  btoa(String.fromCharCode(...new TextEncoder().encode(s)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const u = new URL(vnc.url);
+u.searchParams.delete('token');
+const ws = vnc.subprotocolAuth
+  ? new WebSocket(u, ['binary', `mandala.auth.${b64url(vnc.token)}`])
+  : new WebSocket(vnc.url);
+```
+
+The server answers with the socket's own protocol and never echoes the
+credential. Where the field is false, use the URL as it is: offering a
+subprotocol nobody answers fails the handshake. `events()` and
+`mandala terminal` make this choice for you.
 
 **`vnc.clipboard` says whether the clipboard crosses this socket**, so it is
 read rather than worked out. It is true where the platform provisioned both
