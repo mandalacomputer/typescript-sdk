@@ -3070,8 +3070,10 @@ const ws = vnc.subprotocolAuth
 ```
 
 The server answers with the socket's own protocol and never echoes the
-credential. Where the field is false, use the URL as it is: offering a
-subprotocol nobody answers fails the handshake. `events()` and
+credential. Where the field is false, the URL as it is is the only form that
+computer takes (offering a subprotocol nobody answers fails the handshake), and
+it is refused from 2027-01-11 like any other `?token=` socket: check before
+then that the computers you use report `subprotocolAuth` true. `events()` and
 `mandala terminal` make this choice for you.
 
 **`vnc.clipboard` says whether the clipboard crosses this socket**, so it is

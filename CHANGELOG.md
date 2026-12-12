@@ -17,9 +17,10 @@ This is the summary you read to decide whether to upgrade.
   presents its credential only as `?token=`, with the `401` a missing
   credential gets; the credential has to arrive as the `mandala.auth.`
   subprotocol entry described under `vnc.subprotocolAuth`. Since 0.33.0,
-  `events()` and `mandala terminal` already send it that way wherever
-  `vnc.subprotocolAuth` is true, so code that only uses them needs no change.
-  What does need one before that date:
+  `events()` (and what is built on it, such as `waitFor()`) and
+  `mandala terminal` already send it that way wherever `vnc.subprotocolAuth`
+  is true, with no factory of your own. What still sends `?token=`, and so
+  stops working on that date:
   - **An `events({ webSocket })` factory of your own.** A factory is handed a
     URL and nothing else, so a stream opened through one keeps the credential
     in `?token=` and is refused from 2027-01-11. This version has no way to
@@ -31,9 +32,12 @@ This is the summary you read to decide whether to upgrade.
     somebody the desktop".
   - **0.32.0 or older.** Those versions always send `?token=`: upgrade.
 
-  Where `vnc.subprotocolAuth` is false, `events()` and `mandala terminal`
-  still open the URL as given, as before: that computer's sockets advertise no
-  other form. Nothing to change for that path.
+  - **A computer whose `vnc.subprotocolAuth` is false or absent.** For it,
+    `events()` and `mandala terminal` open the URL as given, because offering
+    a subprotocol the computer does not advertise fails the handshake; from
+    2027-01-11 that is refused too. Upgrading does not change this path. Check
+    before that date that the computers you use report `subprotocolAuth`
+    true, and contact support about any that do not.
 
 ## [0.33.0] - 2026-12-12
 
