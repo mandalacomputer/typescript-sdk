@@ -3038,10 +3038,16 @@ for `url` and `viewUrl`, `mandala.v1` for `terminalUrl` and `eventsUrl` — and
 const b64url = (s: string) =>
   btoa(String.fromCharCode(...new TextEncoder().encode(s)))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const u = new URL(vnc.url);
-u.searchParams.delete('token');
+// Drop the token segment only; the rest of the query stays byte for byte
+// (`URLSearchParams` would re-encode it).
+const withoutToken = (url: string) => {
+  const q = url.indexOf('?');
+  if (q === -1) return url;
+  const rest = url.slice(q + 1).split('&').filter((p) => p.split('=')[0] !== 'token');
+  return rest.length ? `${url.slice(0, q)}?${rest.join('&')}` : url.slice(0, q);
+};
 const ws = vnc.subprotocolAuth
-  ? new WebSocket(u, ['binary', `mandala.auth.${b64url(vnc.token)}`])
+  ? new WebSocket(withoutToken(vnc.url), ['binary', `mandala.auth.${b64url(vnc.token)}`])
   : new WebSocket(vnc.url);
 ```
 
