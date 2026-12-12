@@ -187,6 +187,7 @@ export {
   UnavailableError,
   ValidationError,
   WaitCancelledError,
+  WaitFailedError,
 } from './errors.js';
 export type {
   ComputerEvent,

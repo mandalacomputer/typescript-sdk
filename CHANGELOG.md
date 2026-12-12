@@ -34,6 +34,12 @@ This is the summary you read to decide whether to upgrade.
   reason itself is never thrown or written to, so restores cancelled through
   one signal each report their own key and operation. The CLI's Ctrl-C output
   (exit 130) keeps both.
+- `WaitFailedError`: what `snapshots.restore()` rejects with when the wait
+  after the platform accepted the restore fails with something the SDK did
+  not raise (a custom `fetch` rejecting a poll, an abort that was not the
+  caller's `signal`). It carries the restore's `idempotencyKey` and
+  `operationId`, with the failure as `cause`; it is not a cancellation and
+  not transient. The CLI's error output keeps both fields.
 - CLI: `snapshots restore` takes `--no-wait`, `--timeout-ms` and `--poll-ms`
   like `snapshots create` and `delete`, and prints `running` and `waited`.
 

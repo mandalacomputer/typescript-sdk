@@ -36,6 +36,7 @@ import {
   type UnavailableError,
   ValidationError,
   WaitCancelledError,
+  WaitFailedError,
 } from './errors.js';
 import type {
   AccountClosure,
@@ -1044,7 +1045,8 @@ const SNAP_RESTORE_POLL_MS = 2_000;
  * reject with the same reason object: fields set on it by one restore would
  * read as another's, and naming the wrong restore's key is how a resend starts
  * a second one. Otherwise an error this SDK raised for this wait gets the two
- * fields (any already set are kept); anything else is returned as it is.
+ * fields (any already set are kept), and anything else is wrapped in a
+ * {@link WaitFailedError} that carries them, with it as `cause`.
  */
 function withRestoreRecovery(
   err: unknown,
@@ -1065,9 +1067,25 @@ function withRestoreRecovery(
   if (err instanceof MandalaError) {
     err.idempotencyKey ??= idempotencyKey;
     err.operationId ??= operationId;
+    return err;
   }
-  return err;
+  // Anything else — what a custom `fetch` rejected a poll with, an abort that
+  // was not the caller's, a `TypeError` — is not this SDK's to annotate, and
+  // passing it on bare would lose the two fields. A fresh error carries them,
+  // with it as `cause`.
+  const wrapped = new WaitFailedError(
+    `the wait for restore operation ${operationId} failed: ${describeCause(err)}; the restore ` +
+      'was accepted and may still be running',
+    { cause: err },
+  );
+  wrapped.idempotencyKey = idempotencyKey;
+  wrapped.operationId = operationId;
+  return wrapped;
 }
+
+/** A thrown value, in a few words, for a message. */
+const describeCause = (err: unknown): string =>
+  err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 
 /** Whether an operation id from an answer is one a wait can be sent for. */
 const isUsableOperationId = (id: string): boolean => {
@@ -1253,6 +1271,10 @@ export class Snapshots {
    * `AbortError`, with the signal's reason (or whatever the cancelled poll
    * threw) as `cause`. The reason itself is never thrown or written to, so
    * restores sharing one signal each report their own key and operation.
+   * A failure of the wait from outside this SDK — something a custom `fetch`
+   * threw, or an abort that was not `signal`'s — is wrapped in
+   * {@link WaitFailedError}, with the same two fields and the failure as
+   * `cause`.
    *
    * The returned `operationId` names the operation the platform recorded for
    * the restore. It is absent where none could be recorded; on an ack with

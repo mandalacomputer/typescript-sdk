@@ -2147,6 +2147,37 @@ describe('snapshots', () => {
     expect(error.operation_id).toBe(op);
   });
 
+  it.each([
+    ['an abort that was not Ctrl-C', () => new DOMException('aborted elsewhere', 'AbortError')],
+    ['a fetch TypeError', () => new TypeError('fetch failed')],
+  ])(
+    'keeps the key and the operation when a poll fails with %s (OPL-6761)',
+    async (_label, failure) => {
+      const op = 'op_0123456789abcdef01234567';
+      const h = harness((call) => {
+        if (call.path.endsWith('/restore'))
+          return json({ ok: true, operation_id: op }, { status: 202 });
+        throw failure();
+      });
+      const result = await h.run([
+        'snapshots',
+        'restore',
+        'snapshot-8',
+        '--idempotency-key',
+        'k-poll',
+        '--timeout-ms',
+        '50',
+        '--poll-ms',
+        '1',
+      ]);
+      expect(result.code).toBe(1);
+      const error = result.frames.at(-1).error;
+      expect(error.code).not.toBe('cancelled');
+      expect(error.idempotency_key).toBe('k-poll');
+      expect(error.operation_id).toBe(op);
+    },
+  );
+
   it('reads builds, one build, its progress and the template schema', async () => {
     const h = harness();
     const listed = await h.run(['builds', 'list', '--allow-partial']);

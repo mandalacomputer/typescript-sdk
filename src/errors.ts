@@ -1468,6 +1468,21 @@ export class WaitCancelledError extends MandalaError {
   override name = 'AbortError';
 }
 
+/**
+ * A wait for a call the platform had accepted failed with something this SDK
+ * did not raise: what a custom `fetch` rejected a poll with, a `TypeError`, or
+ * an abort that was not the caller's own `signal`.
+ *
+ * What `snapshots.restore()` rejects with in that case, with the failure as
+ * `cause`. The call was accepted and may still be running:
+ * {@link idempotencyKey} and {@link operationId} are its own, so read the
+ * operation for how it ended, and send the call again only under that key.
+ * Not a cancellation, and not transient.
+ */
+export class WaitFailedError extends MandalaError {
+  override name = 'WaitFailedError';
+}
+
 /** A wait helper gave up before the computer reached the expected state. */
 export class TimeoutError extends MandalaError {
   override name = 'TimeoutError';

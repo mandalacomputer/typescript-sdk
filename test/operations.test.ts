@@ -17,6 +17,7 @@ import {
   TimeoutError,
   ValidationError,
   WaitCancelledError,
+  WaitFailedError,
 } from '../src/index.js';
 import {
   anyRoute,
@@ -719,6 +720,41 @@ describe('snapshots.restore, answered early (OPL-6761)', () => {
       expectCancelled(a, controller.signal.reason, 'k-a', OP_A);
       expectCancelled(b, controller.signal.reason, 'k-b', OP_B);
       expect(a).not.toBe(b);
+    });
+  });
+
+  describe('a poll that fails from outside the SDK, the caller still waiting', () => {
+    it("wraps an abort that was not the caller's in WaitFailedError with the key and operation", async () => {
+      const caller = new AbortController();
+      const foreign = new DOMException('aborted elsewhere', 'AbortError');
+      const { client } = sdk((call) => {
+        if (call.method === 'POST') return accepted();
+        throw foreign;
+      });
+      const err = await client.snapshots
+        .restore('snap-1', { idempotencyKey: 'k-foreign', signal: caller.signal, pollMs: 1 })
+        .catch((e) => e);
+      expect(caller.signal.aborted).toBe(false);
+      expect(err).toBeInstanceOf(WaitFailedError);
+      expect(err).not.toBeInstanceOf(WaitCancelledError);
+      expect(err.name).toBe('WaitFailedError');
+      expect(err.cause).toBe(foreign);
+      expect(err.idempotencyKey).toBe('k-foreign');
+      expect(err.operationId).toBe(RESTORE_OP);
+      expect(isTransient(err)).toBe(false);
+    });
+
+    it('keeps the key and operation when fetch rejects a poll with a TypeError', async () => {
+      const { client } = sdk((call) => {
+        if (call.method === 'POST') return accepted();
+        throw new TypeError('fetch failed');
+      });
+      const err = await client.snapshots
+        .restore('snap-1', { idempotencyKey: 'k-type', timeoutMs: 50, pollMs: 1 })
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(MandalaError);
+      expect(err.idempotencyKey).toBe('k-type');
+      expect(err.operationId).toBe(RESTORE_OP);
     });
   });
 

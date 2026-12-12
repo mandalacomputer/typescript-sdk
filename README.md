@@ -3625,7 +3625,10 @@ with `wait` on it throws `AcceptedUnconfirmedError` (`code`
 wait with `signal` stops the waiting, not the restore: it rejects with a
 `WaitCancelledError` named `AbortError`, carrying that restore's own key and
 operation, with the signal's reason as `cause` (restores sharing one signal
-each get their own). The CLI exits non-zero for each of these (130 for
+each get their own). A wait that fails with something the SDK did not raise
+(a custom `fetch` rejecting a poll, an abort that was not your `signal`)
+rejects with a `WaitFailedError` carrying the same two fields, with the
+failure as `cause`. The CLI exits non-zero for each of these (130 for
 Ctrl-C) and prints the key and the operation.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
