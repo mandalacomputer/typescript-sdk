@@ -1231,6 +1231,9 @@ key alone is insufficient; a REST call to the events path returns guidance to
 use `events_url`. `events()` opens the socket itself and moves the credential
 out of the URL where the computer allows it; a `webSocket` factory you pass is
 handed only a URL, so a stream opened through one keeps the credential in it.
+That URL form is deprecated and refused from 2027-01-11 (see below): before
+then, drop the factory, or have it move the credential into the handshake
+itself as shown there.
 
 **It keeps your place.** Every event carries an opaque cursor, and the position
 after the last event you actually *consumed* is what a reconnect resumes from —
@@ -3040,12 +3043,15 @@ Neither is your API key, which is every computer on the account, forever. Both
 end when the computer restarts.
 
 **`vnc.subprotocolAuth` says the credential can stay out of the URL.** Every
-socket URL above carries its credential in a `token` query parameter, which
-keeps working. Where `subprotocolAuth` is true, the computer's sockets also
-accept it in the handshake instead: open the URL with `token` removed (keep
-every other parameter) and offer two subprotocols, the socket's own — `binary`
-for `url` and `viewUrl`, `mandala.v1` for `terminalUrl` and `eventsUrl` — and
-`mandala.auth.` followed by the credential as base64url without padding:
+socket URL above carries its credential in a `token` query parameter. That
+form is deprecated as of 2026-12-12 and stops working on 2027-01-11: from that
+date a socket that presents its credential only as `?token=` is refused with
+the `401` a missing credential gets. Where `subprotocolAuth` is true, the
+computer's sockets also accept it in the handshake instead: open the URL with
+`token` removed (keep every other parameter) and offer two subprotocols, the
+socket's own — `binary` for `url` and `viewUrl`, `mandala.v1` for
+`terminalUrl` and `eventsUrl` — and `mandala.auth.` followed by the credential
+as base64url without padding:
 
 ```ts
 const b64url = (s: string) =>
@@ -3065,8 +3071,10 @@ const ws = vnc.subprotocolAuth
 ```
 
 The server answers with the socket's own protocol and never echoes the
-credential. Where the field is false, use the URL as it is: offering a
-subprotocol nobody answers fails the handshake. `events()` and
+credential. Where the field is false, the URL as it is is the only form that
+computer takes (offering a subprotocol nobody answers fails the handshake), and
+it is refused from 2027-01-11 like any other `?token=` socket: check before
+then that the computers you use report `subprotocolAuth` true. `events()` and
 `mandala terminal` make this choice for you.
 
 **`vnc.clipboard` says whether the clipboard crosses this socket**, so it is
