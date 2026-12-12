@@ -55,6 +55,7 @@ import type {
   PublicUrl,
   PublicUrlList,
   PublishedTemplate,
+  RestoreAck,
   Retention,
   RetiredTemplates,
   Secret,
@@ -1016,6 +1017,15 @@ const deleteTimeoutText = (w: {
     : `${gaveUp}no poll finished before the deadline did, so nothing about the deletion was ever read`;
 };
 
+/**
+ * How long {@link Snapshots.restore} waits for a restore the platform accepted
+ * before finishing it. A restore of a large snapshot or a long chain can take
+ * tens of minutes, and fetching the snapshot alone is allowed about half an
+ * hour, so the default is longer than that rather than the operation wait's own.
+ */
+const SNAP_RESTORE_WAIT_MS = 2_700_000;
+const SNAP_RESTORE_POLL_MS = 2_000;
+
 export class Snapshots {
   #t: Transport;
 
@@ -1140,25 +1150,71 @@ export class Snapshots {
   }
 
   /**
-   * Roll a computer back to a snapshot, replacing its current disk.
+   * Roll a computer back to a snapshot, replacing its current disk, and wait
+   * for the restore to finish.
    *
    * Refused on an orphaned snapshot — {@link clone} is what works there, because
    * a restore puts the disk back on a source that no longer exists.
    *
-   * Done when this returns. The answer's `operationId` names the operation the
-   * platform recorded for it, already `succeeded`; it is absent where none
-   * could be recorded, and the restore happened either way.
+   * Done when this returns, by default. The request asks the platform to answer
+   * as soon as it has accepted the restore (`Prefer: respond-async`), since a
+   * restore of a large snapshot or a long chain can take longer than an HTTP
+   * request survives. When it does — 202, with an `operation_id` — this waits
+   * on that operation with {@link Operations.wait}, and throws
+   * {@link OperationFailedError} if the restore fails (codes such as
+   * `restore_failed` or `lost`; an unknown code is a failure too, with the
+   * platform's sentence). When the platform answers 200 the restore has already
+   * finished, and this returns at once: that is what a platform that cannot
+   * answer early, or that predates the preference, always does.
+   *
+   * Every refusal still arrives on the request, with the status it always had.
+   * A second restore of the same computer while one is running is
+   * {@link ConflictError}, and worth retrying once the first has ended.
+   *
+   * `timeoutMs` bounds the wait, not the request, and defaults to 45 minutes; a
+   * {@link TimeoutError} stops only the waiting, never the restore. `pollMs`
+   * defaults to 2 seconds. Both are checked before anything is sent.
+   *
+   * `wait: false` returns as soon as the platform answers. The ack's
+   * {@link RestoreAck.running} is then `true` when the restore was accepted and
+   * is still under way — pass its `operationId` to {@link Operations.wait} —
+   * and `false` when it had already finished.
+   *
+   * An acceptance that names no operation cannot be waited on, so it is
+   * returned as it is, with `running: true` and no `operationId`, as every
+   * lifecycle answer without an operation id is returned rather than refused.
+   * Read the computer for how such a restore ends.
+   *
+   * The returned `operationId` names the operation the platform recorded for
+   * the restore. It is absent where none could be recorded; on an ack with
+   * `running: false` the restore happened either way.
    */
   async restore(
     snapshotId: string,
-    opts: CallOptions & IdempotencyOptions = {},
-  ): Promise<LifecycleAck> {
-    return toLifecycleAck(
-      await this.#t.json('POST', P.snapshotAction(snapshotId, 'restore'), {
-        headers: idempotencyHeaders(opts.idempotencyKey),
-        signal: opts.signal,
-      }),
+    opts: { wait?: boolean } & WaitOptions & CallOptions & IdempotencyOptions = {},
+  ): Promise<RestoreAck> {
+    const { timeoutMs = SNAP_RESTORE_WAIT_MS, pollMs = SNAP_RESTORE_POLL_MS, signal } = opts;
+    const waitForIt = P.flag(opts.wait, 'wait') ?? true;
+    checkWait(timeoutMs, pollMs);
+    let status = 0;
+    const data = await this.#t.json(
+      'POST',
+      P.snapshotAction(snapshotId, 'restore'),
+      {
+        headers: { ...idempotencyHeaders(opts.idempotencyKey), Prefer: 'respond-async' },
+        signal,
+      },
+      (s) => {
+        status = s;
+      },
     );
+    const ack = toLifecycleAck(data);
+    // 202 is the platform saying it accepted the restore and has not finished
+    // it; any other success is a restore that is already done.
+    const running = status === 202;
+    if (!running || !waitForIt || ack.operationId === undefined) return { ...ack, running };
+    await new Operations(this.#t).wait(ack.operationId, { timeoutMs, pollMs, signal });
+    return { ...ack, running: false };
   }
 
   /**

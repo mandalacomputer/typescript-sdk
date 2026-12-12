@@ -9,6 +9,31 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `snapshots.restore(id, { wait: false })` returns as soon as the platform
+  answers, with `running` saying whether to wait on `operationId` yourself.
+  An acceptance that names no operation is returned with `running: true` and
+  no `operationId`, since there is nothing to wait on.
+- CLI: `snapshots restore` takes `--no-wait`, `--timeout-ms` and `--poll-ms`
+  like `snapshots create` and `delete`, and prints `running` and `waited`.
+
+### Changed
+
+- `snapshots.restore()` asks the platform to answer as soon as the restore is
+  accepted (`Prefer: respond-async`), so a long restore no longer has to fit
+  inside one request (OPL-6761). It still returns once the restore is done:
+  when the platform answers 202, it waits on the restore's operation (default
+  45 minutes, `timeoutMs` and `pollMs` to change it) and throws
+  `OperationFailedError` if the restore fails. A 200 is a restore already
+  finished, as before, and returns at once; a platform that cannot answer
+  early always answers that way. A second restore of the same computer while
+  one is running is a `ConflictError`.
+- `snapshots.restore()` returns a `RestoreAck`: a `LifecycleAck` with
+  `running`, which is `true` when the restore was accepted and is still under
+  way. The `LifecycleAck.operationId` docs no longer say the operation has
+  always already succeeded.
+
 ## [0.32.0] - 2026-12-11
 
 ### Added

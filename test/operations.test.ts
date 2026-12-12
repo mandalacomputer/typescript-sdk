@@ -329,9 +329,10 @@ describe('operationId on lifecycle answers', () => {
     expect(ack).toEqual({
       operationId: 'op_cccccccccccccccccccccccc',
       raw: { ok: true, operation_id: 'op_cccccccccccccccccccccccc' },
+      running: false,
     });
     const { client: older } = sdk(() => json({ ok: true }));
-    expect(await older.snapshots.restore('snap-1')).toEqual({ raw: { ok: true } });
+    expect(await older.snapshots.restore('snap-1')).toEqual({ raw: { ok: true }, running: false });
   });
 
   it('is on the move a relocate accepted, and never on a listed one', async () => {
@@ -480,5 +481,91 @@ describe('mandala operations', () => {
     expect(r.json.error.code).toBe('operation_failed');
     expect(r.json.error.message).toContain('start_failed');
     expect(r.json.error.details.operation).toEqual(FAILED);
+  });
+});
+
+describe('snapshots.restore, answered early (OPL-6761)', () => {
+  const RESTORE_OP = 'op_eeeeeeeeeeeeeeeeeeeeeeee';
+  const ACCEPTED = { ok: true, operation_id: RESTORE_OP };
+  const accepted = (body: unknown = ACCEPTED) =>
+    json(body, { status: 202, headers: { 'Preference-Applied': 'respond-async' } } as ResponseInit);
+  const restoreOp = { ...OPERATION, id: RESTORE_OP, kind: 'restore', computer_id: 'vm-1' };
+  /** POST answers `post`; each operation read answers the next of `reads`. */
+  const restoring = (post: () => Response, ...reads: unknown[]) => {
+    const next = sequence(...reads);
+    return sdk((call) => (call.method === 'POST' ? post() : next(call)));
+  };
+
+  it('asks for an early answer, beside the idempotency key', async () => {
+    const { rec, client } = sdk(() => json(ACCEPTED));
+    await client.snapshots.restore('snap-1', { idempotencyKey: 'k-1' });
+    expect(rec.last().headers.Prefer).toBe('respond-async');
+    expect(rec.last().headers['Idempotency-Key']).toBe('k-1');
+  });
+
+  it('waits on the operation of a restore the platform accepted, and returns once it succeeded', async () => {
+    const { rec, client } = restoring(
+      () => accepted(),
+      { ...restoreOp, state: 'running', finished_at: null },
+      restoreOp,
+    );
+    const ack = await client.snapshots.restore('snap-1', { pollMs: 1 });
+    expect(rec.routes()).toEqual([
+      ['POST', 'snapshots/snap-1/restore'],
+      ['GET', `operations/${RESTORE_OP}`],
+      ['GET', `operations/${RESTORE_OP}`],
+    ]);
+    expect(ack).toEqual({ operationId: RESTORE_OP, raw: ACCEPTED, running: false });
+  });
+
+  it('throws OperationFailedError when the accepted restore fails', async () => {
+    const failed = {
+      ...restoreOp,
+      state: 'failed',
+      error: { code: 'restore_failed', message: 'The restore did not finish.' },
+    };
+    const { client } = restoring(() => accepted(), failed);
+    const err = await client.snapshots.restore('snap-1', { pollMs: 1 }).catch((e) => e);
+    expect(err).toBeInstanceOf(OperationFailedError);
+    expect(err.code).toBe('restore_failed');
+  });
+
+  it('returns at once on a 200, which is a restore already finished, without polling', async () => {
+    const { rec, client } = sdk(() => json(ACCEPTED));
+    const ack = await client.snapshots.restore('snap-1');
+    expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+    expect(ack).toEqual({ operationId: RESTORE_OP, raw: ACCEPTED, running: false });
+  });
+
+  it('with wait: false returns the acceptance without polling, and says it is still running', async () => {
+    const { rec, client } = sdk(() => accepted());
+    const ack = await client.snapshots.restore('snap-1', { wait: false });
+    expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+    expect(ack).toEqual({ operationId: RESTORE_OP, raw: ACCEPTED, running: true });
+    const { client: done } = sdk(() => json(ACCEPTED));
+    expect((await done.snapshots.restore('snap-1', { wait: false })).running).toBe(false);
+  });
+
+  it('returns an acceptance that names no operation as still running, having nothing to wait on', async () => {
+    const { rec, client } = sdk(() => accepted({ ok: true }));
+    const ack = await client.snapshots.restore('snap-1');
+    expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+    expect(ack).toEqual({ raw: { ok: true }, running: true });
+  });
+
+  it('times out on a restore still running, and checks its wait options before sending', async () => {
+    const { client } = restoring(() => accepted(), {
+      ...restoreOp,
+      state: 'running',
+      finished_at: null,
+    });
+    await expect(
+      client.snapshots.restore('snap-1', { timeoutMs: 20, pollMs: 1 }),
+    ).rejects.toBeInstanceOf(TimeoutError);
+    const { rec, client: bad } = sdk();
+    await expect(bad.snapshots.restore('snap-1', { pollMs: 0 })).rejects.toBeInstanceOf(
+      ValidationError,
+    );
+    expect(rec.routes()).toEqual([]);
   });
 });

@@ -651,7 +651,7 @@ export const COMMANDS: readonly Command[] = [
     ['computer'],
     [name, bool('memory', 'Include memory'), noWait, ...waits],
   ),
-  command('snapshots restore', 'Restore a snapshot', ['snapshot'], keyed),
+  command('snapshots restore', 'Restore a snapshot', ['snapshot'], [noWait, ...waits, ...keyed]),
   command(
     'snapshots clone',
     'Clone a snapshot into a computer',

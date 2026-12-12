@@ -2547,11 +2547,19 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
       case 'snapshots create':
         return output.result(raw(await (await computer()).snapshot(capture)));
       case 'snapshots restore': {
-        // The ack names the operation to read for how the restore ended.
-        const ack = await client.snapshots.restore(target, keyed);
+        // Done when it returns unless `--no-wait`: the SDK waits on a restore
+        // the platform accepted before finishing. `running` says one was not
+        // waited on; the ack names the operation to read for how it ended.
+        const ack = await client.snapshots.restore(target, {
+          ...keyed,
+          ...wait,
+          wait: !b('no-wait'),
+        });
         return output.result({
           id: target,
-          restored: true,
+          restored: !ack.running,
+          running: ack.running,
+          waited: !b('no-wait'),
           operation_id: ack.operationId ?? null,
         });
       }

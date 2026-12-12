@@ -2005,14 +2005,59 @@ describe('snapshots', () => {
     const h = harness();
     const result = await h.run(['snapshots', 'restore', 'snapshot-8']);
     expect(h.rec.routes()).toEqual([['POST', 'snapshots/snapshot-8/restore']]);
-    expect(result.frames[0].data).toEqual({ id: 'snapshot-8', restored: true, operation_id: null });
+    expect(result.frames[0].data).toEqual({
+      id: 'snapshot-8',
+      restored: true,
+      running: false,
+      waited: true,
+      operation_id: null,
+    });
     const op = 'op_0123456789abcdef01234567';
     const acked = harness((call) =>
       call.path.endsWith('/restore') ? json({ ok: true, operation_id: op }) : anyRoute(call),
     );
     const named = await acked.run(['snapshots', 'restore', 'snapshot-8']);
-    expect(named.frames[0].data).toEqual({ id: 'snapshot-8', restored: true, operation_id: op });
+    expect(named.frames[0].data).toEqual({
+      id: 'snapshot-8',
+      restored: true,
+      running: false,
+      waited: true,
+      operation_id: op,
+    });
   });
+
+  it.each([true, false])(
+    'restores an accepted snapshot restore with no-wait=%s (OPL-6761)',
+    async (noWait) => {
+      const op = 'op_0123456789abcdef01234567';
+      const h = harness((call) =>
+        call.path.endsWith('/restore')
+          ? json({ ok: true, operation_id: op }, { status: 202 })
+          : call.path === `/operations/${op}`
+            ? json({ ...OPERATION, id: op, kind: 'restore' })
+            : anyRoute(call),
+      );
+      const result = await h.run([
+        'snapshots',
+        'restore',
+        'snapshot-8',
+        '--poll-ms',
+        '1',
+        ...(noWait ? ['--no-wait'] : []),
+      ]);
+      expect(h.rec.routes()).toEqual([
+        ['POST', 'snapshots/snapshot-8/restore'],
+        ...(noWait ? [] : [['GET', `operations/${op}`]]),
+      ]);
+      expect(result.frames[0].data).toEqual({
+        id: 'snapshot-8',
+        restored: !noWait,
+        running: noWait,
+        waited: !noWait,
+        operation_id: op,
+      });
+    },
+  );
 
   it('reads builds, one build, its progress and the template schema', async () => {
     const h = harness();

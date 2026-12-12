@@ -285,6 +285,7 @@ export type {
   PublicUrl,
   PublicUrlList,
   PublishedTemplate,
+  RestoreAck,
   Retention,
   RetiredTemplates,
   Role,
