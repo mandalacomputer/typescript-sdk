@@ -19,6 +19,8 @@ This is the summary you read to decide whether to upgrade.
   Off by default, because a factory written before this release ignores a
   second argument. A returned URL with no `token` at all is handed over with
   its `protocols` whether or not the option is set.
+  `globalEventSocket(url, protocols)` passes `protocols` on to the socket, so
+  a factory that wraps it can forward them.
 - `EventUrl.credential`: a stream built on an `EventUrl` source can carry the
   socket's credential beside its URL, for a URL that has no `token`.
 

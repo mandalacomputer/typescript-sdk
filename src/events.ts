@@ -807,7 +807,8 @@ export type EventSocketFactory = (url: string, protocols?: string[]) => EventSoc
  * what `engines` already says — and `mandala terminal` has required the same global
  * since it shipped.
  */
-export const globalEventSocket: EventSocketFactory = (url) => openGlobalEventSocket(url);
+export const globalEventSocket: EventSocketFactory = (url, protocols) =>
+  openGlobalEventSocket(url, protocols);
 
 /**
  * The global `WebSocket` with the subprotocols to offer, when there are any.

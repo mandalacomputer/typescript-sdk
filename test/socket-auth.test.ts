@@ -11,7 +11,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { Client, type ComputerEvent } from '../src/index.js';
+import { Client, type ComputerEvent, globalEventSocket } from '../src/index.js';
 import { toVncConnect, vncSubprotocolAuth } from '../src/models.js';
 import { authProtocol, socketTarget } from '../src/socket-auth.js';
 import { BASE, COMPUTER, EVENTS_HELLO, FakeSocket, json, recorder } from './harness.js';
@@ -315,6 +315,23 @@ describe('the event stream', () => {
       const c = await computerWith(true, inUrl);
       await collect(c.events({ reconnect: false, webSocket, webSocketProtocols: true }));
       expect(calls).toEqual([['wss://host/events', ['mandala.v1', authProtocol(CREDENTIAL)]]]);
+    }
+  });
+
+  it('passes the protocols through globalEventSocket when a wrapper forwards them', async () => {
+    for (const inUrl of [ENCODED, null]) {
+      const opened = stubGlobalSocket(oneEvent);
+      const c = await computerWith(true, inUrl);
+      await collect(
+        c.events({
+          reconnect: false,
+          webSocket: (url, protocols) => globalEventSocket(url, protocols),
+          webSocketProtocols: true,
+        }),
+      );
+      expect(opened).toEqual([
+        { url: 'wss://host/events', protocols: ['mandala.v1', authProtocol(CREDENTIAL)], args: 2 },
+      ]);
     }
   });
 
