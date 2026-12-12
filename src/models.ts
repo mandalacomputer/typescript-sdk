@@ -4741,6 +4741,17 @@ export type InputBatchResult = {
   error?: string;
   /** The desktop after the batch, for a call made with `{ context: true }`. */
   context?: InputContext;
+  /**
+   * The screen after the batch, for a call made with `screenshot` (OPL-7059):
+   * a fresh capture taken `settleMs` after the last action, on a batch that
+   * completed and on one that stopped part-way. `suspended` is always false.
+   */
+  screenshot?: ScreenshotInfo;
+  /**
+   * Why that picture could not be taken, in its place. The batch itself is
+   * unaffected: its other fields still say what ran.
+   */
+  screenshotError?: string;
   raw: Record<string, unknown>;
 };
 
@@ -4798,7 +4809,42 @@ export function toInputBatchResult(d: unknown, what: string, asked = false): Inp
   if (!result.ok && result.failedIndex === undefined)
     refuse('failed_index', 'present on a batch that stopped');
   if (asked && result.ok) result.context = toInputContext(d, what);
+  if (d.screenshot !== undefined) result.screenshot = toBatchScreenshot(d.screenshot, what);
+  if (d.screenshot_error !== undefined) {
+    if (typeof d.screenshot_error !== 'string') refuse('screenshot_error', 'a string when present');
+    result.screenshotError = d.screenshot_error as string;
+  }
   return result;
+}
+
+/** The picture in a batch answer: media type, base64 bytes, and the capture it was cut from. */
+function toBatchScreenshot(v: unknown, what: string): ScreenshotInfo {
+  const refuse = (field: string, expected: string): never => {
+    throw new MandalaError(
+      `expected an input batch result from ${what}: screenshot.${field} must be ${expected}`,
+    );
+  };
+  if (!isRecord(v)) return refuse('', 'an object');
+  if (typeof v.media_type !== 'string' || !v.media_type.toLowerCase().startsWith('image/'))
+    refuse('media_type', 'an image media type');
+  if (typeof v.data !== 'string') refuse('data', 'base64 text');
+  const bytes = base64Bytes(v.data as string);
+  if (bytes === undefined) refuse('data', 'base64 text');
+  const info: ScreenshotInfo = {
+    bytes: bytes as Uint8Array,
+    contentType: v.media_type as string,
+    suspended: false,
+  };
+  // Both or neither, as screenshotWithInfo reads the same two headers.
+  const size =
+    typeof v.capture_size === 'string'
+      ? /^([1-9]\d{0,8})x([1-9]\d{0,8})$/.exec(v.capture_size)
+      : null;
+  if (typeof v.capture === 'string' && /^[0-9a-f]{16}$/.test(v.capture) && size) {
+    info.capture = v.capture;
+    info.captureSize = { width: Number(size[1]), height: Number(size[2]) };
+  }
+  return info;
 }
 
 export function toTypeResult(d: unknown): TypeResult {

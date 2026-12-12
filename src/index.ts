@@ -137,6 +137,8 @@ export type {
   DeleteOptions,
   DragOptions,
   FileChunk,
+  InputBatchOptions,
+  InputBatchScreenshot,
   InputOptions,
   PasteOptions,
   ScrollOptions,

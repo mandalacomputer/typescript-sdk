@@ -573,6 +573,19 @@ points and waits) before it wakes a suspended computer. It runs on one input
 lane, so no other API input interleaves. `{ context: true }` adds the desktop
 after the batch, as `type` does.
 
+To act and look in one request, ask for the screen after the batch:
+
+```ts
+const done = await c.inputBatch(call.actions, { screenshot: { settleMs: 500, scale: 0.5 } });
+const png = done.screenshot?.bytes; // a fresh capture; done.screenshotError when it could not be taken
+```
+
+`screenshot: true` takes a full-size PNG 700 ms after the last action. An object
+takes `settleMs` (0 to 5000) and `screenshot()`'s `width`, `scale`, `format` and
+`quality`. A batch that stops part-way carries its picture on
+`err.result.screenshot`. It costs the rate limit what a batch and a screenshot
+cost apart. A macOS computer answers only the full-size PNG.
+
 A batch can also hold checks, which are this platform's rather than OpenAI's. A
 `wait_for` step waits for a condition and stops the batch there when it does not
 hold, so the next action never runs against a screen that has not caught up:

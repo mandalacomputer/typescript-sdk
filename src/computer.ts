@@ -351,6 +351,63 @@ export type InputOptions = CallOptions & {
   context?: boolean;
 };
 
+/**
+ * The picture {@link Computer.inputBatch} answers with, when asked (OPL-7059).
+ * `true` takes the defaults: a full-size PNG, 700 ms after the last action.
+ */
+export type InputBatchScreenshot = Omit<P.ScreenshotShape, 'region'> & {
+  /**
+   * Milliseconds to wait after the last action before the capture, a whole
+   * number from 0 to 5000; 700 when left out. To wait for something specific,
+   * put a `wait_for` check in the batch instead.
+   */
+  settleMs?: number;
+  /** Shrink to this width in pixels, as {@link Computer.screenshot}'s `width`. Not with `scale`. */
+  width?: number;
+};
+
+/** What {@link Computer.inputBatch} takes beside the actions. */
+export type InputBatchOptions = InputOptions & {
+  /**
+   * Answer with the screen after the batch as {@link InputBatchResult.screenshot},
+   * saving the separate {@link Computer.screenshot} call (OPL-7059).
+   */
+  screenshot?: boolean | InputBatchScreenshot;
+};
+
+/** The longest settle a batch screenshot may ask for, in milliseconds. */
+const INPUT_BATCH_SETTLE_MAX_MS = 5000;
+
+/** The query a batch screenshot sends, checked here before anything is sent. */
+function batchScreenshotQuery(opt: boolean | InputBatchScreenshot | undefined): Query | undefined {
+  if (opt === undefined || opt === false) return undefined;
+  if (opt === true) return { screenshot: '1' };
+  if (!P.isRecord(opt)) {
+    throw new ValidationError('screenshot must be true, false or an object of screenshot options');
+  }
+  const { settleMs, width, format, quality, scale, ...rest } = opt as InputBatchScreenshot & {
+    region?: unknown;
+  };
+  const extra = Object.keys(rest);
+  if (extra.length) {
+    throw new ValidationError(
+      `screenshot does not take ${extra.join(', ')}: a batch screenshot is the whole screen, ` +
+        'shaped by width, scale, format and quality',
+    );
+  }
+  const query: Query = { screenshot: '1' };
+  if (settleMs !== undefined) {
+    if (!Number.isSafeInteger(settleMs) || settleMs < 0 || settleMs > INPUT_BATCH_SETTLE_MAX_MS) {
+      throw new ValidationError(
+        `settleMs must be a whole number of milliseconds from 0 to ${INPUT_BATCH_SETTLE_MAX_MS}: ${settleMs}`,
+      );
+    }
+    query.settle_ms = settleMs;
+  }
+  Object.assign(query, P.screenshotQuery(width, undefined, { format, quality, scale }) ?? {});
+  return query;
+}
+
 export type ScrollOptions = InputOptions & {
   direction?: P.ScrollDirection;
   /** Notches to scroll, a whole number from 1 to 50; 3 when left out. */
@@ -830,6 +887,11 @@ const UNICODE_TYPE_TIMEOUT_MS = 95_000 + 15_000;
 
 /** The query that asks an input action for the desktop after it. */
 const CONTEXT_QUERY: Query = { context: '1' };
+/**
+ * What a batch screenshot adds to the batch's deadline: the longest settle
+ * (5 s) and a screenshot's own 15 s (OPL-7059).
+ */
+const INPUT_BATCH_SCREENSHOT_EXTRA_MS = 20_000;
 
 /**
  * How long an OpenAI input batch may take: the platform's proxy allows 93
@@ -4633,6 +4695,25 @@ export class Computer {
    * `ok`: read the picture with {@link screenshot} afterwards. `{ context: true }`
    * adds the desktop after the batch, as {@link type} does.
    *
+   * **Acting and looking in one call.** `{ screenshot: true }` answers with the
+   * screen after the batch as `result.screenshot` — a fresh capture taken
+   * 700 ms after the last action, as {@link ScreenshotInfo} — so a loop that
+   * acts and then looks makes one request instead of two:
+   *
+   * ```ts
+   * const done = await c.inputBatch(call.actions, { screenshot: { settleMs: 500, scale: 0.5 } });
+   * const png = done.screenshot?.bytes; // or done.screenshotError
+   * ```
+   *
+   * Give an object to shape it as {@link screenshot} does — `width`, `scale`,
+   * `format`, `quality` — and `settleMs` (0 to 5000) to change the wait. A
+   * batch that stops part-way carries its picture too, on
+   * {@link InputBatchError}`.result.screenshot`. When the picture cannot be
+   * taken the batch is still answered, with `screenshotError` saying why. It
+   * costs the account's rate limit what the batch and a screenshot cost apart.
+   * On a macOS computer only the full-size PNG is available: a shape is
+   * refused with a {@link ConflictError} before anything runs.
+   *
    * Coordinates are numbers, as OpenAI sends them, and only checked to be
    * finite here. The platform drops a fraction toward zero — `x: 100.7` clicks
    * at 100 — where the single-action methods ({@link click} and the rest)
@@ -4671,17 +4752,20 @@ export class Computer {
    */
   inputBatch(
     actions: readonly P.InputBatchAction[],
-    opts: InputOptions & { context: true },
+    opts: InputBatchOptions & { context: true },
   ): Promise<InputBatchResult & { context: InputContext }>;
   inputBatch(
     actions: readonly P.InputBatchAction[],
-    opts?: InputOptions,
+    opts?: InputBatchOptions,
   ): Promise<InputBatchResult>;
   async inputBatch(
     actions: readonly P.InputBatchAction[],
-    opts: InputOptions = {},
+    opts: InputBatchOptions = {},
   ): Promise<InputBatchResult> {
     const context = P.flag(opts?.context, 'context');
+    const shot = batchScreenshotQuery(opts?.screenshot);
+    const query =
+      context || shot ? { ...(context ? CONTEXT_QUERY : {}), ...(shot ?? {}) } : undefined;
     const body = P.inputBatchBody(actions);
     const path = P.computerAction(this.id, 'input');
     const where = `POST ${path}`;
@@ -4689,8 +4773,9 @@ export class Computer {
     try {
       data = await this.#t.json('POST', path, {
         body,
-        minTimeoutMs: INPUT_BATCH_TIMEOUT_MS,
-        query: context ? CONTEXT_QUERY : undefined,
+        // The settle and the capture come on top of the batch's own allowance.
+        minTimeoutMs: INPUT_BATCH_TIMEOUT_MS + (shot ? INPUT_BATCH_SCREENSHOT_EXTRA_MS : 0),
+        query,
         signal: opts.signal,
       });
     } catch (err) {

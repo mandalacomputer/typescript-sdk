@@ -48,6 +48,18 @@ This is the summary you read to decide whether to upgrade.
   when the platform does not say so. The README's "Showing somebody the
   desktop" section says how to use it from your own client. New type
   `EventUrl`; `EventUrlSource` may now resolve to one.
+- `computer.inputBatch(actions, { screenshot })`: the batch answers with the
+  screen after it as `result.screenshot` (a `ScreenshotInfo`: bytes, media
+  type, and the capture it was cut from), so a loop that acts and then looks
+  makes one request instead of two. `true` takes a full-size PNG 700 ms after
+  the last action; an object takes `settleMs` (0 to 5000) and the shape
+  options `screenshot()` takes (`width`, `scale`, `format`, `quality`; not
+  `region`), checked before anything is sent. A batch that stops part-way
+  carries its picture on `InputBatchError.result.screenshot`, and a picture
+  that could not be taken is `result.screenshotError` beside a batch that
+  still ran. The call costs the rate limit what a batch and a screenshot cost
+  apart. On a macOS computer only the full-size PNG is available. New types
+  `InputBatchOptions` and `InputBatchScreenshot`.
 
 ### Changed
 
