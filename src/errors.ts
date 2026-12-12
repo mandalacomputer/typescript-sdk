@@ -1453,15 +1453,16 @@ export class AcceptedUnconfirmedError extends MandalaError {
 }
 
 /**
- * A wait was cancelled after the platform accepted the call it was waiting on,
- * and the signal's reason could not carry how to find that call.
+ * A wait was cancelled after the platform accepted the call it was waiting on.
  *
- * `snapshots.restore()` rejects a cancelled wait with the signal's own reason,
- * with `idempotencyKey` and `operationId` set on it. A reason those cannot be
- * set on — a string, a number, a frozen object — is wrapped in this instead,
- * with the reason as `cause`. Its `name` is `AbortError`, so code that
- * recognises a cancellation by name still does. Cancelling stopped the wait,
- * not the call: read the operation for how it ended.
+ * What `snapshots.restore()` rejects with when its `signal` aborts after the
+ * platform accepted the restore. Cancelling stopped the wait, not the call:
+ * {@link idempotencyKey} and {@link operationId} are that call's own, so read
+ * the operation for how it ended, and send the call again only under that key.
+ * `cause` is the signal's reason (an `AbortError`, the `TimeoutError` of an
+ * `AbortSignal.timeout()`, or whatever it was aborted with), never written to,
+ * since one signal can cancel several calls. Its `name` is `AbortError`, so
+ * code that recognises a cancellation by name still does.
  */
 export class WaitCancelledError extends MandalaError {
   override name = 'AbortError';

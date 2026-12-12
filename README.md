@@ -3622,10 +3622,10 @@ second restore. An acceptance that names no operation cannot be waited on, so
 with `wait` on it throws `AcceptedUnconfirmedError` (`code`
 `accepted_unconfirmed`), with the answer in `raw` and the key in
 `idempotencyKey`: read the computer for how the restore ended. Cancelling the
-wait with `signal` stops the waiting, not the restore: the rejection is the
-signal's reason with the same two fields on it, or, for a reason they cannot be
-set on (a string, a frozen object), a `WaitCancelledError` named `AbortError`
-with the reason as `cause`. The CLI exits non-zero for each of these (130 for
+wait with `signal` stops the waiting, not the restore: it rejects with a
+`WaitCancelledError` named `AbortError`, carrying that restore's own key and
+operation, with the signal's reason as `cause` (restores sharing one signal
+each get their own). The CLI exits non-zero for each of these (130 for
 Ctrl-C) and prints the key and the operation.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
