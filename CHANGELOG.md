@@ -9,6 +9,32 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Deprecated
+
+- **A socket credential in the URL's `token` query parameter, on the
+  platform: deprecated as of 2026-12-12, refused from 2027-01-11.** From that
+  date the platform refuses a desktop, terminal or event-stream socket that
+  presents its credential only as `?token=`, with the `401` a missing
+  credential gets; the credential has to arrive as the `mandala.auth.`
+  subprotocol entry described under `vnc.subprotocolAuth`. Since 0.33.0,
+  `events()` and `mandala terminal` already send it that way wherever
+  `vnc.subprotocolAuth` is true, so code that only uses them needs no change.
+  What does need one before that date:
+  - **An `events({ webSocket })` factory of your own.** A factory is handed a
+    URL and nothing else, so a stream opened through one keeps the credential
+    in `?token=` and is refused from 2027-01-11. This version has no way to
+    hand a factory the subprotocols: open the stream without one (the global
+    `WebSocket`, the default) before then.
+  - **Your own client opening `vnc.url`, `vnc.viewUrl`, `vnc.terminalUrl` or
+    `vnc.eventsUrl` as given.** Open it without `token` and offer the
+    credential as the subprotocol entry, as the README shows under "Showing
+    somebody the desktop".
+  - **0.32.0 or older.** Those versions always send `?token=`: upgrade.
+
+  Where `vnc.subprotocolAuth` is false, `events()` and `mandala terminal`
+  still open the URL as given, as before: that computer's sockets advertise no
+  other form. Nothing to change for that path.
+
 ## [0.33.0] - 2026-12-12
 
 ### Added
