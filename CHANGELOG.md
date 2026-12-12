@@ -15,6 +15,18 @@ This is the summary you read to decide whether to upgrade.
   answers, with `running` saying whether to wait on `operationId` yourself.
   An acceptance that names no operation is returned with `running: true` and
   no `operationId`, since there is nothing to wait on.
+- `AcceptedUnconfirmedError` (`code` `accepted_unconfirmed`): what
+  `snapshots.restore()` throws, when asked to wait, on an acceptance that
+  names no operation (missing, empty or unusable). It carries the answer as
+  `raw` and the call's `idempotencyKey`; the restore may still be running, so
+  read the computer, and send the restore again only under that key. The CLI
+  exits non-zero for it.
+- `MandalaError.operationId`: the operation an error is about. After the
+  platform accepted a restore, an error from the wait (`TimeoutError`,
+  `OperationFailedError`, a failed poll) keeps its class and carries the
+  restore's `operationId` and the `idempotencyKey` it was sent with, so a
+  resend uses the same key rather than starting a second restore. The CLI's
+  error output keeps both, including for `operation_failed`.
 - CLI: `snapshots restore` takes `--no-wait`, `--timeout-ms` and `--poll-ms`
   like `snapshots create` and `delete`, and prints `running` and `waited`.
 

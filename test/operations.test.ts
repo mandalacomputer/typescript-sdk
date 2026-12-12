@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { main } from '../src/cli.js';
 import type { CliIO } from '../src/cli-runtime.js';
 import {
+  AcceptedUnconfirmedError,
   Client,
   isTransient,
   MandalaError,
@@ -546,11 +547,77 @@ describe('snapshots.restore, answered early (OPL-6761)', () => {
     expect((await done.snapshots.restore('snap-1', { wait: false })).running).toBe(false);
   });
 
-  it('returns an acceptance that names no operation as still running, having nothing to wait on', async () => {
+  it.each([undefined, null, '', 7, '..'])(
+    'refuses to call an acceptance with operation_id %j done when asked to wait',
+    async (operation_id) => {
+      const body = operation_id === undefined ? { ok: true } : { ok: true, operation_id };
+      const { rec, client } = sdk(() => accepted(body));
+      const err = await client.snapshots
+        .restore('snap-1', { idempotencyKey: 'k-unconfirmed' })
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(AcceptedUnconfirmedError);
+      expect(err).toBeInstanceOf(MandalaError);
+      expect(err.code).toBe('accepted_unconfirmed');
+      expect(err.idempotencyKey).toBe('k-unconfirmed');
+      expect(err.raw).toEqual(body);
+      expect(isTransient(err)).toBe(false);
+      expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+      // Only wait: false hands back the unfinished acceptance.
+      const { client: noWait } = sdk(() => accepted({ ok: true }));
+      expect(await noWait.snapshots.restore('snap-1', { wait: false })).toEqual({
+        raw: { ok: true },
+        running: true,
+      });
+    },
+  );
+
+  it('carries the key it generated on an unconfirmed acceptance', async () => {
     const { rec, client } = sdk(() => accepted({ ok: true }));
-    const ack = await client.snapshots.restore('snap-1');
-    expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
-    expect(ack).toEqual({ raw: { ok: true }, running: true });
+    const err = await client.snapshots.restore('snap-1').catch((e) => e);
+    expect(err).toBeInstanceOf(AcceptedUnconfirmedError);
+    expect(err.idempotencyKey).toBe(rec.last().headers['Idempotency-Key']);
+    expect(err.idempotencyKey).toBeTruthy();
+  });
+
+  it('puts the key and the operation on a wait that timed out, and a resend under it sends the same key', async () => {
+    const { rec, client } = restoring(() => accepted(), {
+      ...restoreOp,
+      state: 'running',
+      finished_at: null,
+    });
+    const err = await client.snapshots
+      .restore('snap-1', { timeoutMs: 20, pollMs: 1 })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(err.operationId).toBe(RESTORE_OP);
+    const sent = rec.calls.find((c) => c.method === 'POST')!.headers['Idempotency-Key'];
+    expect(err.idempotencyKey).toBe(sent);
+    await client.snapshots
+      .restore('snap-1', { idempotencyKey: err.idempotencyKey, wait: false })
+      .catch(() => undefined);
+    expect(rec.last().method).toBe('POST');
+    expect(rec.last().headers['Idempotency-Key']).toBe(sent);
+  });
+
+  it('puts the key and the operation on a failed restore, and on a poll that failed outright', async () => {
+    const failed = { ...restoreOp, state: 'failed', error: { code: 'lost', message: 'Unknown.' } };
+    const { client } = restoring(() => accepted(), failed);
+    const err = await client.snapshots
+      .restore('snap-1', { idempotencyKey: 'k-failed', pollMs: 1 })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(OperationFailedError);
+    expect(err.code).toBe('lost');
+    expect(err.idempotencyKey).toBe('k-failed');
+    expect(err.operationId).toBe(RESTORE_OP);
+    const { client: gone } = sdk((call) =>
+      call.method === 'POST' ? accepted() : json({ error: 'no such operation' }, { status: 404 }),
+    );
+    const pollRefused = await gone.snapshots
+      .restore('snap-1', { idempotencyKey: 'k-404', pollMs: 1 })
+      .catch((e) => e);
+    expect(pollRefused).toBeInstanceOf(NotFoundError);
+    expect(pollRefused.idempotencyKey).toBe('k-404');
+    expect(pollRefused.operationId).toBe(RESTORE_OP);
   });
 
   it('times out on a restore still running, and checks its wait options before sending', async () => {

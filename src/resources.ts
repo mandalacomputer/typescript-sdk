@@ -21,6 +21,7 @@ import {
   strandedText,
 } from './computer.js';
 import {
+  AcceptedUnconfirmedError,
   type APIError,
   type AuthenticationError,
   ConflictError,
@@ -125,7 +126,13 @@ import {
   unmatchableRows,
 } from './models.js';
 import * as P from './paths.js';
-import { idempotencyHeaders, type Listing, type SSEEvent, type Transport } from './transport.js';
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  idempotencyHeaders,
+  type Listing,
+  type SSEEvent,
+  type Transport,
+} from './transport.js';
 import {
   checkWait,
   deadlineSignal,
@@ -1026,6 +1033,16 @@ const deleteTimeoutText = (w: {
 const SNAP_RESTORE_WAIT_MS = 2_700_000;
 const SNAP_RESTORE_POLL_MS = 2_000;
 
+/** Whether an operation id from an answer is one a wait can be sent for. */
+const isUsableOperationId = (id: string): boolean => {
+  try {
+    P.operation(id);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export class Snapshots {
   #t: Transport;
 
@@ -1180,10 +1197,20 @@ export class Snapshots {
    * is still under way — pass its `operationId` to {@link Operations.wait} —
    * and `false` when it had already finished.
    *
-   * An acceptance that names no operation cannot be waited on, so it is
-   * returned as it is, with `running: true` and no `operationId`, as every
-   * lifecycle answer without an operation id is returned rather than refused.
-   * Read the computer for how such a restore ends.
+   * An acceptance that names no operation cannot be waited on. With `wait`
+   * on, that throws {@link AcceptedUnconfirmedError}, carrying the answer and
+   * the `idempotencyKey` the call was sent with: the restore may still be
+   * running, so read the computer, and send the restore again only under that
+   * key. With `wait: false` it is returned as `running: true` with no
+   * `operationId`.
+   *
+   * An error from the wait itself — {@link TimeoutError},
+   * {@link OperationFailedError}, or a poll that failed — is thrown as it is,
+   * with `err.operationId` set to the restore's operation and
+   * `err.idempotencyKey` to the key the call was sent with (the one passed, or
+   * the one generated). The restore was accepted either way: read the
+   * operation, and if the call is sent again, send it under that key, never a
+   * new one, which would start a second restore.
    *
    * The returned `operationId` names the operation the platform recorded for
    * the restore. It is absent where none could be recorded; on an ack with
@@ -1196,14 +1223,15 @@ export class Snapshots {
     const { timeoutMs = SNAP_RESTORE_WAIT_MS, pollMs = SNAP_RESTORE_POLL_MS, signal } = opts;
     const waitForIt = P.flag(opts.wait, 'wait') ?? true;
     checkWait(timeoutMs, pollMs);
+    const headers = idempotencyHeaders(opts.idempotencyKey);
+    // The key this call was sent with, one the caller passed or the fresh one
+    // generated for them: a restore the platform accepted is recovered by it.
+    const key = headers[IDEMPOTENCY_KEY_HEADER] as string;
     let status = 0;
     const data = await this.#t.json(
       'POST',
       P.snapshotAction(snapshotId, 'restore'),
-      {
-        headers: { ...idempotencyHeaders(opts.idempotencyKey), Prefer: 'respond-async' },
-        signal,
-      },
+      { headers: { ...headers, Prefer: 'respond-async' }, signal },
       (s) => {
         status = s;
       },
@@ -1212,8 +1240,30 @@ export class Snapshots {
     // 202 is the platform saying it accepted the restore and has not finished
     // it; any other success is a restore that is already done.
     const running = status === 202;
-    if (!running || !waitForIt || ack.operationId === undefined) return { ...ack, running };
-    await new Operations(this.#t).wait(ack.operationId, { timeoutMs, pollMs, signal });
+    if (!running || !waitForIt) return { ...ack, running };
+    const operationId = ack.operationId;
+    if (operationId === undefined || !isUsableOperationId(operationId)) {
+      throw new AcceptedUnconfirmedError(
+        `the restore of ${snapshotId} was accepted, but the answer named no operation to wait ` +
+          'on, so whether it has finished is not known: read the computer for how it ended, ' +
+          `and send the restore again only under idempotency key ${key}`,
+        ack.raw,
+        key,
+      );
+    }
+    try {
+      await new Operations(this.#t).wait(operationId, { timeoutMs, pollMs, signal });
+    } catch (err) {
+      // The restore was accepted, so whatever ended the wait — a timeout, the
+      // restore failing, a poll that could not be read — leaves the caller
+      // holding a call that ran. The key and the operation are how to find out
+      // how it ended without starting another.
+      if (err instanceof MandalaError) {
+        err.idempotencyKey ??= key;
+        err.operationId ??= operationId;
+      }
+      throw err;
+    }
     return { ...ack, running: false };
   }
 

@@ -3612,6 +3612,18 @@ the restore is still under way, and `operationId` is what to pass to
 `client.operations.wait()`. A second restore of the same computer while one is
 running throws `ConflictError`.
 
+Once the platform has accepted a restore, every error from the wait —
+`TimeoutError`, `OperationFailedError`, a poll that failed — carries
+`err.operationId` (the restore's operation) and `err.idempotencyKey` (the key
+the restore was sent with, yours or the generated one). The restore is running
+or ran: read the operation, and if you send the restore again, send it with
+`{ idempotencyKey: err.idempotencyKey }`, never a new key, which would start a
+second restore. An acceptance that names no operation cannot be waited on, so
+with `wait` on it throws `AcceptedUnconfirmedError` (`code`
+`accepted_unconfirmed`), with the answer in `raw` and the key in
+`idempotencyKey`: read the computer for how the restore ended. The CLI exits
+non-zero for each of these and prints the key and the operation.
+
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
 is what works there, because a restore puts the disk back on a source that no
 longer exists. `restoreAvailable` says whether the computer's *current* host

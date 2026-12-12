@@ -153,6 +153,7 @@ export {
 } from './computer.js';
 export type { ErrorMetadata, RateLimitInfo, RetainedOutputReason } from './errors.js';
 export {
+  AcceptedUnconfirmedError,
   APIError,
   AuthenticationError,
   ComputerNotRunningError,

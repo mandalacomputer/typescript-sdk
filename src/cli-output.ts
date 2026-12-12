@@ -210,7 +210,7 @@ function recoveryInfo(error: MandalaError): {
     ...(error.uploadId === undefined ? {} : { upload_id: error.uploadId }),
     ...(error.idempotencyKey === undefined ? {} : { idempotency_key: error.idempotencyKey }),
     ...(api?.requestId === undefined ? {} : { request_id: api.requestId }),
-    ...(api?.operationId === undefined ? {} : { operation_id: api.operationId }),
+    ...(error.operationId === undefined ? {} : { operation_id: error.operationId }),
   };
 }
 
@@ -288,6 +288,9 @@ export function errorInfo(error: unknown): {
       code: 'operation_failed',
       message: error.message,
       details: { operation: error.operation.raw },
+      // A keyed call that was accepted and then failed carries its key, so a
+      // resend under it is not taken for a new call.
+      ...recoveryInfo(error),
     };
   if (error instanceof MandalaError) {
     // The local stages (credentials, device login) name their own failure, in

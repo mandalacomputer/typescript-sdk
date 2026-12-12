@@ -2059,6 +2059,76 @@ describe('snapshots', () => {
     },
   );
 
+  it('exits non-zero on an accepted restore that names no operation, with its key (OPL-6761)', async () => {
+    const h = harness((call) =>
+      call.path.endsWith('/restore') ? json({ ok: true }, { status: 202 }) : anyRoute(call),
+    );
+    const result = await h.run([
+      'snapshots',
+      'restore',
+      'snapshot-8',
+      '--idempotency-key',
+      'k-cli',
+    ]);
+    expect(result.code).not.toBe(0);
+    expect(h.rec.routes()).toEqual([['POST', 'snapshots/snapshot-8/restore']]);
+    const error = result.frames.at(-1).error;
+    expect(error.code).toBe('accepted_unconfirmed');
+    expect(error.idempotency_key).toBe('k-cli');
+    const noWait = await harness((call) =>
+      call.path.endsWith('/restore') ? json({ ok: true }, { status: 202 }) : anyRoute(call),
+    ).run(['snapshots', 'restore', 'snapshot-8', '--no-wait']);
+    expect(noWait.code).toBe(0);
+    expect(noWait.frames[0].data).toEqual({
+      id: 'snapshot-8',
+      restored: false,
+      running: true,
+      waited: false,
+      operation_id: null,
+    });
+  });
+
+  it.each([
+    ['failed', 'operation_failed'],
+    ['running', 'timeout'],
+  ])(
+    'keeps the key and the operation of an accepted restore whose wait ended %s (OPL-6761)',
+    async (state, code) => {
+      const op = 'op_0123456789abcdef01234567';
+      const h = harness((call) =>
+        call.path.endsWith('/restore')
+          ? json({ ok: true, operation_id: op }, { status: 202 })
+          : call.path === `/operations/${op}`
+            ? json({
+                ...OPERATION,
+                id: op,
+                kind: 'restore',
+                state,
+                ...(state === 'failed'
+                  ? { error: { code: 'restore_failed', message: 'It stopped.' } }
+                  : { finished_at: null }),
+              })
+            : anyRoute(call),
+      );
+      const result = await h.run([
+        'snapshots',
+        'restore',
+        'snapshot-8',
+        '--idempotency-key',
+        'k-wait',
+        '--timeout-ms',
+        '30',
+        '--poll-ms',
+        '1',
+      ]);
+      expect(result.code).not.toBe(0);
+      const error = result.frames.at(-1).error;
+      expect(error.code).toBe(code);
+      expect(error.idempotency_key).toBe('k-wait');
+      expect(error.operation_id).toBe(op);
+    },
+  );
+
   it('reads builds, one build, its progress and the template schema', async () => {
     const h = harness();
     const listed = await h.run(['builds', 'list', '--allow-partial']);
