@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { Client, InputBatchError, MandalaError, ValidationError } from '../src/index.js';
+import { Client, InputBatchError, ValidationError } from '../src/index.js';
 import { anyRoute, BASE, json, type Responder, recorder } from './harness.js';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -112,14 +112,66 @@ describe('computer.inputBatch() with screenshot', () => {
     expect(rec.calls.length).toBe(before);
   });
 
-  it('refuses a picture whose bytes are not base64', async () => {
-    const { computer } = setup(
-      done({ screenshot: { media_type: 'image/png', data: 'not base64!' } }),
+  it.each([
+    [{ media_type: 'image/png', data: 'not base64!' }],
+    [{ media_type: 'text/plain', data: b64 }],
+    [{ media_type: 'image/png' }],
+    ['a picture'],
+  ])('keeps the batch when the picture %j cannot be read', async (picture) => {
+    const { computer } = setup(done({ screenshot: picture }));
+    const result = await (await computer()).inputBatch([{ type: 'wait' }], { screenshot: true });
+    expect(result.ok).toBe(true);
+    expect(result.completed).toBe(1);
+    expect(result.screenshot).toBeUndefined();
+    expect(result.screenshotError).toBe('the screenshot in the answer could not be read');
+  });
+
+  it('still raises InputBatchError for a stopped batch whose picture cannot be read', async () => {
+    const { computer } = setup(() =>
+      json(
+        {
+          ok: false,
+          completed: 1,
+          failed_index: 1,
+          error: 'batch stopped at action 1',
+          results: [{ ok: true }],
+          screenshot: { media_type: 'image/png', data: 'not base64!' },
+          screenshot_error: 7,
+        },
+        { status: 409 },
+      ),
     );
+    const err = await (await computer())
+      .inputBatch([{ type: 'wait' }, { type: 'wait' }], { screenshot: true })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InputBatchError);
+    const { result } = err as InputBatchError;
+    expect(result.completed).toBe(1);
+    expect(result.failedIndex).toBe(1);
+    expect(result.screenshotError).toBe('the screenshot in the answer could not be read');
+  });
+
+  it('decodes a stopped batch whose answer, picture included, is just under 1 MiB', async () => {
+    // The platform never sends a failed batch's picture in an answer over
+    // 1 MiB (it sends screenshot_error instead), so the largest it sends must
+    // reach InputBatchError whole.
+    const body = {
+      ok: false,
+      completed: 0,
+      failed_index: 0,
+      error: 'stopped',
+      results: [],
+      screenshot: { media_type: 'image/png', data: '' },
+    };
+    const room = (1 << 20) - Buffer.byteLength(JSON.stringify(body));
+    const bytes = new Uint8Array(Math.floor(room / 4) * 3).fill(7);
+    body.screenshot.data = Buffer.from(bytes).toString('base64');
+    expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThanOrEqual(1 << 20);
+    const { computer } = setup(() => json(body, { status: 409 }));
     const err = await (await computer())
       .inputBatch([{ type: 'wait' }], { screenshot: true })
       .catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(MandalaError);
-    expect((err as Error).message).toContain('screenshot.data');
+    expect(err).toBeInstanceOf(InputBatchError);
+    expect((err as InputBatchError).result.screenshot?.bytes).toEqual(bytes);
   });
 });
