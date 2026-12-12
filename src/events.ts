@@ -21,6 +21,7 @@
 import { ConnectionError, MandalaError, ValidationError } from './errors.js';
 import { decimal, type GuestWindow, said, toGuestWindow } from './models.js';
 import { checkPathText, isRecord } from './paths.js';
+import { MANDALA_SOCKET_PROTOCOL, type SocketTarget, socketTarget } from './socket-auth.js';
 import { MAX_TIMER_MS, shortfall } from './transport.js';
 
 /**
@@ -775,7 +776,15 @@ export type EventSocket = {
   close(): void;
 };
 
-/** How {@link ComputerEvents} opens a socket. Defaults to the global `WebSocket`. */
+/**
+ * How {@link ComputerEvents} opens a socket. Defaults to the global `WebSocket`.
+ *
+ * A factory receives a URL and nothing else, so a stream opened through one
+ * always carries its credential in that URL, as it always has — even on a
+ * computer whose sockets also take it in a `Sec-WebSocket-Protocol` entry
+ * (`vnc.subprotocolAuth`). Only the default path, with no factory
+ * or with {@link globalEventSocket} itself, moves the credential out of the URL.
+ */
 export type EventSocketFactory = (url: string) => EventSocket;
 
 /**
@@ -787,15 +796,21 @@ export type EventSocketFactory = (url: string) => EventSocket;
  * what `engines` already says — and `mandala terminal` has required the same global
  * since it shipped.
  */
-export const globalEventSocket: EventSocketFactory = (url) => {
+export const globalEventSocket: EventSocketFactory = (url) => openGlobalEventSocket(url);
+
+/**
+ * The global `WebSocket` with the subprotocols to offer, when there are any.
+ * What {@link ComputerEvents} calls on its default path.
+ */
+function openGlobalEventSocket(url: string, protocols?: string[]): EventSocket {
   if (typeof WebSocket === 'undefined') {
     throw new MandalaError(
       'this Node has no global WebSocket — the event stream needs Node 22 or newer, or a ' +
         'webSocket factory passed to events()',
     );
   }
-  return new WebSocket(url) as unknown as EventSocket;
-};
+  return (protocols ? new WebSocket(url, protocols) : new WebSocket(url)) as unknown as EventSocket;
+}
 
 export type EventStreamOptions = {
   /**
@@ -946,7 +961,14 @@ export const EVENT_STREAM_DEFAULTS = {
  * socket dropped in the first place. Reusing the URL that was open a second ago
  * is how a reconnect turns into a 401 that looks like a bug in this file.
  */
-export type EventUrlSource = (signal?: AbortSignal) => Promise<string>;
+export type EventUrlSource = (signal?: AbortSignal) => Promise<string | EventUrl>;
+
+/**
+ * An `events_url` and, from the same answer, whether the computer's sockets
+ * take the credential in a subprotocol entry (`vnc.subprotocolAuth`).
+ * A bare string is the URL form.
+ */
+export type EventUrl = { url: string; subprotocolAuth: boolean };
 
 /**
  * Why the handshake failed, worked out after the fact.
@@ -1097,6 +1119,8 @@ export class ComputerEvents implements AsyncIterable<ComputerEvent> {
   readonly #maxQueued: number;
   readonly #watch: readonly string[];
   readonly #webSocket: EventSocketFactory;
+  /** True when no factory was passed, so this stream opens its own sockets. */
+  readonly #ownSocket: boolean;
   readonly #onConnect?: (hello: Hello) => void;
   readonly #signal?: AbortSignal;
   readonly #stop = new AbortController();
@@ -1129,6 +1153,7 @@ export class ComputerEvents implements AsyncIterable<ComputerEvent> {
     // opened, and the refusal it would draw carries nothing a client can read.
     this.#watch = checkWatches(watchList(opts.watch));
     this.#webSocket = opts.webSocket ?? globalEventSocket;
+    this.#ownSocket = this.#webSocket === globalEventSocket;
     this.#onConnect = opts.onConnect;
     this.#signal = opts.signal;
     // Refused before a socket is opened, for the reason `checkWait` refuses its
@@ -1464,10 +1489,21 @@ export class ComputerEvents implements AsyncIterable<ComputerEvent> {
     // Nominations first, cursor last. Both go on every connection: a reconnect
     // that dropped the `watch=` would come back to a socket that is healthy and
     // silent, which is the one failure a caller cannot tell from a quiet tree.
-    const baseUrl = await untilAbort(this.#url(signal), signal);
+    const source = await untilAbort(this.#url(signal), signal);
     if (this.#stopped()) return;
-    const url = withCursor(withWatches(baseUrl, this.#watch), this.#cursor);
-    const sock = this.#webSocket(url);
+    // The credential moves out of the URL only on the default path. A caller's
+    // factory is handed a URL and nothing else, so it keeps the URL form that
+    // has always worked with it.
+    const target: SocketTarget =
+      typeof source === 'string'
+        ? { url: source }
+        : this.#ownSocket
+          ? socketTarget(source.url, MANDALA_SOCKET_PROTOCOL, source.subprotocolAuth)
+          : { url: source.url };
+    const url = withCursor(withWatches(target.url, this.#watch), this.#cursor);
+    const sock = target.protocols
+      ? openGlobalEventSocket(url, target.protocols)
+      : this.#webSocket(url);
     this.#socket = sock;
     if (this.#stopped()) {
       this.#shutSocket();

@@ -42,6 +42,12 @@ This is the summary you read to decide whether to upgrade.
   not transient. The CLI's error output keeps both fields.
 - CLI: `snapshots restore` takes `--no-wait`, `--timeout-ms` and `--poll-ms`
   like `snapshots create` and `delete`, and prints `running` and `waited`.
+- `VncConnect.subprotocolAuth`: true where the computer's sockets (`url`,
+  `viewUrl`, `terminalUrl`, `eventsUrl`) also accept their credential in a
+  `Sec-WebSocket-Protocol` entry instead of the URL's `token` parameter; false
+  when the platform does not say so. The README's "Showing somebody the
+  desktop" section says how to use it from your own client. New type
+  `EventUrl`; `EventUrlSource` may now resolve to one.
 
 ### Changed
 
@@ -58,6 +64,14 @@ This is the summary you read to decide whether to upgrade.
   `running`, which is `true` when the restore was accepted and is still under
   way. The `LifecycleAck.operationId` docs no longer say the operation has
   always already succeeded.
+- `computer.events()` / `waitFor()` and `mandala terminal` keep the credential
+  out of the socket URL where `vnc.subprotocolAuth` is true: the URL is opened
+  without `token` (every other parameter, including `since`, `watch`, the
+  session and the size, stays) and the handshake offers the socket's own
+  protocol, `mandala.v1`, and `mandala.auth.<credential as unpadded
+  base64url>`. Where it is false or absent, nothing changes. A `webSocket`
+  factory passed to `events()` is handed only a URL, so a stream opened through
+  one keeps the credential in the URL as before.
 
 ## [0.32.0] - 2026-12-11
 
