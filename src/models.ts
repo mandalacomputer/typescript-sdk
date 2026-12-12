@@ -471,13 +471,20 @@ const stamp = (v: unknown): string | undefined => {
  * browser. Both end when the computer restarts.
  */
 export type VncConnect = {
-  /** Websocket URL carrying `token`. Full control. */
+  /**
+   * Websocket URL of the desktop, full control. Its credential is
+   * {@link token}; the URL may also carry it as `?token=`, a deprecated form it
+   * is not promised to keep.
+   */
   url: string;
-  /** Websocket URL carrying `viewToken`. Watch only. */
+  /** Websocket URL of the desktop, watch only. Its credential is {@link viewToken}. */
   viewUrl: string;
-  /** The credential inside {@link url}, for building your own noVNC URL. */
+  /**
+   * The controlling credential: of {@link url}, {@link terminalUrl} and
+   * {@link eventsUrl}. The documented source of it, rather than those URLs.
+   */
   token: string;
-  /** The credential inside {@link viewUrl}. */
+  /** The watch-only credential, of {@link viewUrl}. */
   viewToken: string;
   /**
    * The platform's hosted viewer, watch-only, for an `<iframe>`. The credential
@@ -568,9 +575,11 @@ export type VncConnect = {
    * When it is true, open the socket URL with its `token` query parameter
    * removed (every other parameter stays) and offer two subprotocols: the
    * socket's own — `binary` for the desktop, `mandala.v1` for the terminal and
-   * the event stream — and `mandala.auth.` followed by the credential (the
-   * `token` value; for the desktop that is {@link token} or {@link viewToken})
-   * as base64url without padding. The server answers with the socket's own
+   * the event stream — and `mandala.auth.` followed by the credential from
+   * its field ({@link token} for {@link url}, {@link terminalUrl} and
+   * {@link eventsUrl}; {@link viewToken} for {@link viewUrl}) as base64url
+   * without padding. Take it from the field rather than from the URL's
+   * `token`: the URLs are not promised to keep carrying it. The server answers with the socket's own
    * protocol and never echoes the credential. A URL that still carries `token`
    * keeps working, and then the entry is ignored.
    *
@@ -648,6 +657,16 @@ export function vncEventsUrl(d: unknown): string {
  */
 export function vncSubprotocolAuth(d: unknown): boolean {
   return isRecord(d) && said(d.subprotocol_auth);
+}
+
+/**
+ * The controlling credential (`token`) off a raw connect surface, or
+ * `undefined` where there is none — read raw for {@link vncEventsUrl}'s reason.
+ * The credential the event stream and the terminal carry; their URLs are not
+ * promised to.
+ */
+export function vncToken(d: unknown): string | undefined {
+  return (isRecord(d) && str(d.token)) || undefined;
 }
 
 export type Template = {

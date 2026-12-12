@@ -21,7 +21,12 @@
 import { ConnectionError, MandalaError, ValidationError } from './errors.js';
 import { decimal, type GuestWindow, said, toGuestWindow } from './models.js';
 import { checkPathText, isRecord } from './paths.js';
-import { MANDALA_SOCKET_PROTOCOL, type SocketTarget, socketTarget } from './socket-auth.js';
+import {
+  hasToken,
+  MANDALA_SOCKET_PROTOCOL,
+  type SocketTarget,
+  socketTarget,
+} from './socket-auth.js';
 import { MAX_TIMER_MS, shortfall } from './transport.js';
 
 /**
@@ -779,13 +784,19 @@ export type EventSocket = {
 /**
  * How {@link ComputerEvents} opens a socket. Defaults to the global `WebSocket`.
  *
- * A factory receives a URL and nothing else, so a stream opened through one
- * always carries its credential in that URL, as it always has — even on a
- * computer whose sockets also take it in a `Sec-WebSocket-Protocol` entry
- * (`vnc.subprotocolAuth`). Only the default path, with no factory
- * or with {@link globalEventSocket} itself, moves the credential out of the URL.
+ * `protocols`, when it is passed, is the list to offer in the handshake —
+ * `mandala.v1` and the `mandala.auth.` entry that carries the credential — and
+ * the URL it comes with has no `token`: open it as
+ * `new WebSocket(url, protocols)`. It is passed on a computer whose sockets
+ * take the credential that way (`vnc.subprotocolAuth`) when the stream was
+ * opened with `webSocketProtocols: true`, and whenever the URL the platform
+ * returned carries no `token` (then it is the only place the credential is).
+ *
+ * Otherwise a factory is handed the URL as the platform returned it, with its
+ * `?token=`, and no `protocols`, as before 0.34.0. That form is deprecated, and
+ * refused by the platform from 2027-01-11; see `webSocketProtocols`.
  */
-export type EventSocketFactory = (url: string) => EventSocket;
+export type EventSocketFactory = (url: string, protocols?: string[]) => EventSocket;
 
 /**
  * The global `WebSocket`, refused by name when this Node is too old to have one.
@@ -796,7 +807,8 @@ export type EventSocketFactory = (url: string) => EventSocket;
  * what `engines` already says — and `mandala terminal` has required the same global
  * since it shipped.
  */
-export const globalEventSocket: EventSocketFactory = (url) => openGlobalEventSocket(url);
+export const globalEventSocket: EventSocketFactory = (url, protocols) =>
+  openGlobalEventSocket(url, protocols);
 
 /**
  * The global `WebSocket` with the subprotocols to offer, when there are any.
@@ -939,6 +951,20 @@ export type EventStreamOptions = {
   onConnect?: (hello: Hello) => void;
   /** Swap in a websocket implementation. Defaults to {@link globalEventSocket}. */
   webSocket?: EventSocketFactory;
+  /**
+   * Hand a {@link webSocket} factory the credential in the subprotocol list
+   * rather than in the URL, wherever the computer's sockets take it there
+   * (`vnc.subprotocolAuth`): the factory is called as `(url, protocols)` with
+   * `token` out of the URL, exactly as the default path opens its own socket.
+   *
+   * Off by default, because a factory written before 0.34.0 ignores a second
+   * argument and would then open a URL with no credential. Turn it on once
+   * your factory passes `protocols` to its socket; from 2027-01-11 the
+   * platform refuses the `?token=` form a factory is otherwise handed. A URL
+   * the platform returned with no `token` at all is handed over with its
+   * `protocols` either way, since there is no URL form to keep.
+   */
+  webSocketProtocols?: boolean;
   /** Stops the stream. The iteration ends; it does not throw. */
   signal?: AbortSignal;
 };
@@ -968,7 +994,19 @@ export type EventUrlSource = (signal?: AbortSignal) => Promise<string | EventUrl
  * take the credential in a subprotocol entry (`vnc.subprotocolAuth`).
  * A bare string is the URL form.
  */
-export type EventUrl = { url: string; subprotocolAuth: boolean };
+export type EventUrl = {
+  url: string;
+  subprotocolAuth: boolean;
+  /**
+   * The socket's credential, from the field that carries it (`vnc.token`).
+   *
+   * Sent in the `mandala.auth.` entry where `subprotocolAuth` is true, in
+   * preference to a `token` in {@link url}; that is what lets a URL with no
+   * `token` open. Absent, the credential is read from the URL's `token`, as
+   * before 0.34.0.
+   */
+  credential?: string;
+};
 
 /**
  * Why the handshake failed, worked out after the fact.
@@ -1121,6 +1159,8 @@ export class ComputerEvents implements AsyncIterable<ComputerEvent> {
   readonly #webSocket: EventSocketFactory;
   /** True when no factory was passed, so this stream opens its own sockets. */
   readonly #ownSocket: boolean;
+  /** True when the caller's factory takes `(url, protocols)`. */
+  readonly #factoryProtocols: boolean;
   readonly #onConnect?: (hello: Hello) => void;
   readonly #signal?: AbortSignal;
   readonly #stop = new AbortController();
@@ -1154,6 +1194,7 @@ export class ComputerEvents implements AsyncIterable<ComputerEvent> {
     this.#watch = checkWatches(watchList(opts.watch));
     this.#webSocket = opts.webSocket ?? globalEventSocket;
     this.#ownSocket = this.#webSocket === globalEventSocket;
+    this.#factoryProtocols = opts.webSocketProtocols === true;
     this.#onConnect = opts.onConnect;
     this.#signal = opts.signal;
     // Refused before a socket is opened, for the reason `checkWait` refuses its
@@ -1491,19 +1532,26 @@ export class ComputerEvents implements AsyncIterable<ComputerEvent> {
     // silent, which is the one failure a caller cannot tell from a quiet tree.
     const source = await untilAbort(this.#url(signal), signal);
     if (this.#stopped()) return;
-    // The credential moves out of the URL only on the default path. A caller's
-    // factory is handed a URL and nothing else, so it keeps the URL form that
-    // has always worked with it.
-    const target: SocketTarget =
-      typeof source === 'string'
-        ? { url: source }
-        : this.#ownSocket
-          ? socketTarget(source.url, MANDALA_SOCKET_PROTOCOL, source.subprotocolAuth)
-          : { url: source.url };
+    // The credential comes from its field and moves into the handshake. A
+    // caller's factory that has not said it takes `protocols` keeps the URL
+    // form it was written for while the URL still carries one; a URL with no
+    // `token` has no URL form left, so it goes over with its protocols.
+    let target: SocketTarget = { url: typeof source === 'string' ? source : source.url };
+    if (typeof source !== 'string') {
+      const moved = socketTarget(
+        source.url,
+        MANDALA_SOCKET_PROTOCOL,
+        source.subprotocolAuth,
+        source.credential,
+      );
+      if (this.#ownSocket || this.#factoryProtocols || !hasToken(source.url)) target = moved;
+    }
     const url = withCursor(withWatches(target.url, this.#watch), this.#cursor);
-    const sock = target.protocols
-      ? openGlobalEventSocket(url, target.protocols)
-      : this.#webSocket(url);
+    const sock = !target.protocols
+      ? this.#webSocket(url)
+      : this.#ownSocket
+        ? openGlobalEventSocket(url, target.protocols)
+        : this.#webSocket(url, target.protocols);
     this.#socket = sock;
     if (this.#stopped()) {
       this.#shutSocket();

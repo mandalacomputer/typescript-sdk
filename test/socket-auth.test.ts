@@ -4,12 +4,14 @@
  * Where a computer's `vnc` object says `subprotocol_auth: true`, the terminal
  * and the event stream open their URL without `token` and offer
  * `[<own protocol>, mandala.auth.<base64url credential>]`; where it does not,
- * they open the URL exactly as given and offer nothing. A caller's own socket
- * factory is handed a URL and nothing else, so it keeps the URL form.
+ * they open the URL exactly as given and offer nothing. The credential comes
+ * from its field (`vnc.token`), not from the URL (OPL-7286), so a URL with no
+ * `token` opens the same way. A caller's own socket factory keeps the URL form
+ * unless it says it takes `protocols`, or the URL has no `token` to keep.
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { Client, type ComputerEvent } from '../src/index.js';
+import { Client, type ComputerEvent, globalEventSocket } from '../src/index.js';
 import { toVncConnect, vncSubprotocolAuth } from '../src/models.js';
 import { authProtocol, socketTarget } from '../src/socket-auth.js';
 import { BASE, COMPUTER, EVENTS_HELLO, FakeSocket, json, recorder } from './harness.js';
@@ -18,17 +20,25 @@ import { BASE, COMPUTER, EVENTS_HELLO, FakeSocket, json, recorder } from './harn
 const CREDENTIAL = 'tok-SECRET+/=9';
 const ENCODED = encodeURIComponent(CREDENTIAL);
 
-const withFlag = (flag: boolean | undefined) => ({
-  ...COMPUTER,
-  vnc: {
-    ...COMPUTER.vnc,
-    token: CREDENTIAL,
-    url: `wss://host/vnc?token=${ENCODED}`,
-    terminal_url: `wss://host/terminal?token=${ENCODED}`,
-    events_url: `wss://host/events?token=${ENCODED}`,
-    ...(flag === undefined ? {} : { subprotocol_auth: flag }),
-  },
-});
+/**
+ * A computer whose `vnc` says `subprotocol_auth: flag`. `inUrl` is what the
+ * returned URLs carry in `token`: the credential (today's platform), nothing
+ * (a platform that has taken it out), or a different value.
+ */
+const withFlag = (flag: boolean | undefined, inUrl: string | null = ENCODED) => {
+  const q = inUrl === null ? '' : `?token=${inUrl}`;
+  return {
+    ...COMPUTER,
+    vnc: {
+      ...COMPUTER.vnc,
+      token: CREDENTIAL,
+      url: `wss://host/vnc${q}`,
+      terminal_url: `wss://host/terminal${q}`,
+      events_url: `wss://host/events${q}`,
+      ...(flag === undefined ? {} : { subprotocol_auth: flag }),
+    },
+  };
+};
 
 const fromB64url = (s: string): string =>
   new TextDecoder().decode(
@@ -89,6 +99,56 @@ describe('socketTarget', () => {
   });
 });
 
+describe('socketTarget with the credential from its field', () => {
+  const want = (url: string) => ({ url, protocols: ['mandala.v1', authProtocol(CREDENTIAL)] });
+
+  it('opens a URL with no token, which is the normal case', () => {
+    expect(socketTarget('wss://h/events', 'mandala.v1', true, CREDENTIAL)).toEqual(
+      want('wss://h/events'),
+    );
+    expect(
+      socketTarget('wss://h/terminal?session=a%2Fb&cols=80', 'mandala.v1', true, CREDENTIAL),
+    ).toEqual(want('wss://h/terminal?session=a%2Fb&cols=80'));
+  });
+
+  it('gives the same wire result whether or not the URL carries the token', () => {
+    expect(
+      socketTarget(`wss://h/terminal?token=${ENCODED}&session=x`, 'mandala.v1', true, CREDENTIAL),
+    ).toEqual(socketTarget('wss://h/terminal?session=x', 'mandala.v1', true, CREDENTIAL));
+  });
+
+  it('sends the field when the URL says something else, and takes every token out', () => {
+    // The platform reads a URL's `token` before the header, so leaving any in
+    // would send the URL's credential rather than the field's.
+    for (const url of [
+      'wss://h/events?token=other&since=1',
+      'wss://h/events?token=a&since=1&token=b',
+      'wss://h/events?token=%E0%A4%A&since=1',
+      'wss://h/events?token=&since=1',
+    ]) {
+      expect(socketTarget(url, 'mandala.v1', true, CREDENTIAL)).toEqual(
+        want('wss://h/events?since=1'),
+      );
+    }
+  });
+
+  it('leaves the URL alone without the flag, whatever the field says', () => {
+    for (const url of ['wss://h/events', `wss://h/events?token=${ENCODED}`]) {
+      expect(socketTarget(url, 'mandala.v1', false, CREDENTIAL)).toEqual({ url });
+    }
+  });
+
+  it('reads the URL only when there is no field', () => {
+    expect(socketTarget('wss://h/events?token=a', 'mandala.v1', true, '')).toEqual({
+      url: 'wss://h/events',
+      protocols: ['mandala.v1', 'mandala.auth.YQ'],
+    });
+    expect(socketTarget('wss://h/events', 'mandala.v1', true, undefined)).toEqual({
+      url: 'wss://h/events',
+    });
+  });
+});
+
 describe('the model', () => {
   it('reads subprotocol_auth, false when absent', () => {
     expect(toVncConnect(withFlag(true).vnc)?.subprotocolAuth).toBe(true);
@@ -123,8 +183,8 @@ function stubGlobalSocket(drive: (s: FakeSocket) => void): Opened[] {
   return opened;
 }
 
-const computerWith = async (flag: boolean | undefined) => {
-  const payload = withFlag(flag);
+const computerWith = async (flag: boolean | undefined, inUrl: string | null = ENCODED) => {
+  const payload = withFlag(flag, inUrl);
   const rec = recorder(() => json(payload));
   const c = new Client({ apiKey: 'com_test', baseUrl: BASE, fetch: rec.fetch });
   return c.computers.get('vm-1');
@@ -166,6 +226,47 @@ describe('the event stream', () => {
     expect(protocols).toEqual(['mandala.v1', authProtocol(CREDENTIAL)]);
   });
 
+  it('opens a URL with no token, taking the credential from vnc.token', async () => {
+    const opened = stubGlobalSocket(oneEvent);
+    const c = await computerWith(true, null);
+    const got = await collect(c.events({ reconnect: false, since: 'ep-1:1' }));
+    expect(got.map((e) => e.type)).toContain('computer.idle');
+    expect(opened).toEqual([
+      {
+        url: 'wss://host/events?since=ep-1%3A1',
+        protocols: ['mandala.v1', authProtocol(CREDENTIAL)],
+        args: 2,
+      },
+    ]);
+  });
+
+  it('puts the same thing on the wire whether or not the URL carries the token', async () => {
+    const wire: Opened[][] = [];
+    for (const inUrl of [ENCODED, null]) {
+      const opened = stubGlobalSocket(oneEvent);
+      const c = await computerWith(true, inUrl);
+      await collect(c.events({ reconnect: false, since: 'ep-1:1' }));
+      wire.push(opened);
+    }
+    expect(wire[0]).toEqual(wire[1]);
+  });
+
+  it('sends vnc.token when the URL carries a different token', async () => {
+    const opened = stubGlobalSocket(oneEvent);
+    const c = await computerWith(true, 'stale-credential');
+    await collect(c.events({ reconnect: false }));
+    expect(opened).toEqual([
+      { url: 'wss://host/events', protocols: ['mandala.v1', authProtocol(CREDENTIAL)], args: 2 },
+    ]);
+  });
+
+  it('opens a URL with no token as given when the flag is absent', async () => {
+    const opened = stubGlobalSocket(oneEvent);
+    const c = await computerWith(undefined, null);
+    await collect(c.events({ reconnect: false }));
+    expect(opened).toEqual([{ url: 'wss://host/events', protocols: undefined, args: 1 }]);
+  });
+
   it('keeps the URL form, and offers nothing, when the flag is absent or false', async () => {
     for (const flag of [undefined, false]) {
       const opened = stubGlobalSocket(oneEvent);
@@ -196,25 +297,86 @@ describe('the event stream', () => {
     expect(opened).toEqual([]);
   });
 
+  /** A factory that records each call's arguments, and serves one event. */
+  const recordingFactory = () => {
+    const calls: unknown[][] = [];
+    const webSocket = (...args: [string, string[]?]) => {
+      calls.push(args);
+      const s = new FakeSocket(args[0]);
+      queueMicrotask(() => oneEvent(s));
+      return s;
+    };
+    return { calls, webSocket };
+  };
+
+  it('hands a factory that takes protocols the URL without token and the credential', async () => {
+    for (const inUrl of [ENCODED, null, 'stale-credential']) {
+      const { calls, webSocket } = recordingFactory();
+      const c = await computerWith(true, inUrl);
+      await collect(c.events({ reconnect: false, webSocket, webSocketProtocols: true }));
+      expect(calls).toEqual([['wss://host/events', ['mandala.v1', authProtocol(CREDENTIAL)]]]);
+    }
+  });
+
+  it('passes the protocols through globalEventSocket when a wrapper forwards them', async () => {
+    for (const inUrl of [ENCODED, null]) {
+      const opened = stubGlobalSocket(oneEvent);
+      const c = await computerWith(true, inUrl);
+      await collect(
+        c.events({
+          reconnect: false,
+          webSocket: (url, protocols) => globalEventSocket(url, protocols),
+          webSocketProtocols: true,
+        }),
+      );
+      expect(opened).toEqual([
+        { url: 'wss://host/events', protocols: ['mandala.v1', authProtocol(CREDENTIAL)], args: 2 },
+      ]);
+    }
+  });
+
+  it('hands any factory the protocols when the URL has no token to keep', async () => {
+    const { calls, webSocket } = recordingFactory();
+    const c = await computerWith(true, null);
+    await collect(c.events({ reconnect: false, webSocket }));
+    expect(calls).toEqual([['wss://host/events', ['mandala.v1', authProtocol(CREDENTIAL)]]]);
+  });
+
+  it('hands a factory the URL alone where the computer takes only the URL form', async () => {
+    for (const inUrl of [ENCODED, null]) {
+      const { calls, webSocket } = recordingFactory();
+      const c = await computerWith(false, inUrl);
+      await collect(c.events({ reconnect: false, webSocket, webSocketProtocols: true }));
+      expect(calls).toEqual([[`wss://host/events${inUrl === null ? '' : `?token=${inUrl}`}`]]);
+    }
+  });
+
   it('says nothing about the credential entry when the handshake fails', async () => {
-    stubGlobalSocket((s) => {
-      s.emitError();
-      s.emitClose();
-    });
-    const c = await computerWith(true);
-    const err = await collect(c.events({ reconnect: false })).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(Error);
-    const text = `${String(err)} ${(err as Error).stack ?? ''}`;
-    expect(text).not.toContain('mandala.auth.');
-    expect(text).not.toContain(authProtocol(CREDENTIAL).slice('mandala.auth.'.length));
-    expect(text).not.toContain(CREDENTIAL);
+    for (const inUrl of [ENCODED, null]) {
+      stubGlobalSocket((s) => {
+        s.emitError();
+        s.emitClose();
+      });
+      const c = await computerWith(true, inUrl);
+      const err = await collect(c.events({ reconnect: false })).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      const text = `${String(err)} ${(err as Error).stack ?? ''}`;
+      expect(text).not.toContain('mandala.auth.');
+      expect(text).not.toContain(authProtocol(CREDENTIAL).slice('mandala.auth.'.length));
+      expect(text).not.toContain(CREDENTIAL);
+      expect(text).not.toContain(ENCODED);
+    }
   });
 });
 
 describe('mandala terminal', () => {
-  const terminal = async (flag: boolean | undefined, drive: (s: FakeSocket) => void) => {
+  const terminal = async (
+    flag: boolean | undefined,
+    drive: (s: FakeSocket) => void,
+    inUrl: string | null = ENCODED,
+  ) => {
     const opened = stubGlobalSocket(drive);
-    const payload = withFlag(flag);
+    const payload = withFlag(flag, inUrl);
     const rec = recorder((call) =>
       call.path === `/computers/${COMPUTER.name}`
         ? json({ error: 'no such computer ID' }, { status: 404 })
@@ -254,6 +416,20 @@ describe('mandala terminal', () => {
     expect(protocols).toEqual(['mandala.v1', authProtocol(CREDENTIAL)]);
   });
 
+  it('opens a terminal URL with no token, with the credential from vnc.token', async () => {
+    for (const inUrl of [null, 'stale-credential']) {
+      const { opened, code } = await terminal(true, exitAtOnce, inUrl);
+      expect(code).toBe(0);
+      expect(opened).toEqual([
+        {
+          url: 'wss://host/terminal?session=work',
+          protocols: ['mandala.v1', authProtocol(CREDENTIAL)],
+          args: 2,
+        },
+      ]);
+    }
+  });
+
   it('opens the URL with its token and no subprotocols when the flag is absent', async () => {
     const { opened, code } = await terminal(undefined, exitAtOnce);
     expect(code).toBe(0);
@@ -263,14 +439,21 @@ describe('mandala terminal', () => {
   });
 
   it('prints neither the credential nor its entry when the handshake fails', async () => {
-    const { out, code } = await terminal(true, (s) => {
-      s.emitError();
-      s.emitClose();
-    });
-    expect(code).not.toBe(0);
-    expect(out).toContain('could not reach the terminal');
-    expect(out).not.toContain('mandala.auth.');
-    expect(out).not.toContain(CREDENTIAL);
-    expect(out).not.toContain(authProtocol(CREDENTIAL).slice('mandala.auth.'.length));
+    for (const inUrl of [ENCODED, null]) {
+      const { out, code } = await terminal(
+        true,
+        (s) => {
+          s.emitError();
+          s.emitClose();
+        },
+        inUrl,
+      );
+      expect(code).not.toBe(0);
+      expect(out).toContain('could not reach the terminal');
+      expect(out).not.toContain('mandala.auth.');
+      expect(out).not.toContain(CREDENTIAL);
+      expect(out).not.toContain(ENCODED);
+      expect(out).not.toContain(authProtocol(CREDENTIAL).slice('mandala.auth.'.length));
+    }
   });
 });

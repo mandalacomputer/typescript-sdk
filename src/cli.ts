@@ -572,9 +572,15 @@ async function cmdTerminal(target: string, session: string, io: CliIO): Promise<
   // whatever the URL said.
   const fd = terminalFd();
   const size = fd === undefined ? undefined : terminalSize(fd);
-  // The credential moves into the handshake where this computer's sockets take
-  // it there; the session and size stay in the URL either way.
-  const socket = socketTarget(vnc.terminalUrl, MANDALA_SOCKET_PROTOCOL, vnc.subprotocolAuth);
+  // The credential, from its own field (`vnc.token`) rather than out of the
+  // URL, moves into the handshake where this computer's sockets take it there;
+  // the session and size stay in the URL either way.
+  const socket = socketTarget(
+    vnc.terminalUrl,
+    MANDALA_SOCKET_PROTOCOL,
+    vnc.subprotocolAuth,
+    vnc.token,
+  );
   return interact(terminalSessionUrl(socket.url, session, size), { protocols: socket.protocols });
 }
 

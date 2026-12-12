@@ -9,6 +9,35 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `events({ webSocket, webSocketProtocols: true })`: a `webSocket` factory
+  is now called as `(url, protocols?)`, and with `webSocketProtocols: true`
+  it is handed, wherever `vnc.subprotocolAuth` is true, the URL without
+  `token` and the credential in `protocols` (`mandala.v1` and the
+  `mandala.auth.` entry), exactly as the default path opens its own socket.
+  Off by default, because a factory written before this release ignores a
+  second argument. A returned URL with no `token` at all is handed over with
+  its `protocols` whether or not the option is set.
+  `globalEventSocket(url, protocols)` passes `protocols` on to the socket, so
+  a factory that wraps it can forward them.
+- `EventUrl.credential`: a stream built on an `EventUrl` source can carry the
+  socket's credential beside its URL, for a URL that has no `token`.
+
+### Changed
+
+- **The socket credential is taken from the field that carries it, not out of
+  the URL.** `events()` (and what is built on it, such as `waitFor()`) and
+  `mandala terminal` read the credential from `vnc.token` and, wherever
+  `vnc.subprotocolAuth` is true, send it as the `mandala.auth.` subprotocol
+  entry with every `token` taken out of the URL. A returned URL with no
+  `token` is the normal case and opens exactly as one that carries it does;
+  if the URL's `token` and the field differ, the field's credential is the
+  one sent. Before this release they read the credential out of the URL's
+  `token` parameter, so a URL without one fell back to the URL form and could
+  not authenticate. Where the field is missing the URL's `token` is still
+  read, as before.
+
 ### Deprecated
 
 - **A socket credential in the URL's `token` query parameter, on the
@@ -16,25 +45,25 @@ This is the summary you read to decide whether to upgrade.
   date the platform refuses a desktop, terminal or event-stream socket that
   presents its credential only as `?token=`, with the `401` a missing
   credential gets; the credential has to arrive as the `mandala.auth.`
-  subprotocol entry described under `vnc.subprotocolAuth`. Since 0.33.0,
-  `events()` (and what is built on it, such as `waitFor()`) and
-  `mandala terminal` already send it that way wherever `vnc.subprotocolAuth`
-  is true, with no factory of your own and a URL carrying exactly one
-  readable `token` (as the platform's do; a URL that does not is opened as
-  given). What still sends `?token=`, and so stops working on that date:
-  - **An `events({ webSocket })` factory of your own that opens the URL it is
-    handed as it is.** A factory is handed a URL with the credential in
+  subprotocol entry described under `vnc.subprotocolAuth`. `events()` (and
+  what is built on it, such as `waitFor()`) and `mandala terminal` already
+  send it that way wherever `vnc.subprotocolAuth` is true, with no factory of
+  your own (since 0.33.0) and taking it from `vnc.token` whether or not the
+  URL carries `?token=` (since this release). What still sends `?token=`, and
+  so stops working on that date:
+  - **An `events({ webSocket })` factory of your own, without
+    `webSocketProtocols: true`, that opens the URL it is handed as it is.**
+    Without the option a factory is handed the URL with the credential in
     `?token=` and no subprotocols, so one that connects to that URL unchanged
-    is refused from 2027-01-11. Before then, either open the stream without a
-    factory (the global `WebSocket`, the default), or have the factory take
-    `token` out of the URL and offer `mandala.v1` and the `mandala.auth.`
-    entry itself, as the README shows for your own client.
+    is refused from 2027-01-11. Before then, pass `protocols` (the factory's
+    second argument) to your socket and set `webSocketProtocols: true`, or
+    open the stream without a factory (the global `WebSocket`, the default).
   - **Your own client opening `vnc.url`, `vnc.viewUrl`, `vnc.terminalUrl` or
     `vnc.eventsUrl` as given.** Open it without `token` and offer the
-    credential as the subprotocol entry, as the README shows under "Showing
-    somebody the desktop".
+    credential from `vnc.token` (`vnc.viewToken` for `viewUrl`) as the
+    subprotocol entry, as the README shows under "Showing somebody the
+    desktop".
   - **0.32.0 or older.** Those versions always send `?token=`: upgrade.
-
   - **A computer whose `vnc.subprotocolAuth` is false or absent.** For it,
     `events()` and `mandala terminal` open the URL as given, because offering
     a subprotocol the computer does not advertise fails the handshake; from

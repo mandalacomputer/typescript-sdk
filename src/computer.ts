@@ -178,6 +178,7 @@ import {
   unmatchableRows,
   vncEventsUrl,
   vncSubprotocolAuth,
+  vncToken,
   WIRE,
   windowContradiction,
   wire,
@@ -3729,7 +3730,15 @@ export class Computer {
     const url = this.vnc?.eventsUrl || vncEventsUrl(this.#data.vnc);
     // From the same answer as the URL, so the form always matches the host
     // that URL points at.
-    if (url) return { url, subprotocolAuth: vncSubprotocolAuth(this.#data.vnc) };
+    // The credential from its own field (`vnc.token`), from the same answer,
+    // rather than out of the URL: the URL is not promised to carry it.
+    if (url) {
+      return {
+        url,
+        subprotocolAuth: vncSubprotocolAuth(this.#data.vnc),
+        credential: vncToken(this.#data.vnc),
+      };
+    }
     if (!P.isRecord(this.#data.vnc)) {
       // A key that expires is answered every computer without the desktop
       // credentials this URL is made of, however the computer is doing, so no
