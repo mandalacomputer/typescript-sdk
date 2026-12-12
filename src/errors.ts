@@ -113,6 +113,17 @@ export class MandalaError extends Error {
    * error, and on a run that kept nothing.
    */
   threadId?: string;
+  /**
+   * The lifecycle operation this error is about, when one is known. On an
+   * {@link APIError} it is the body's `operation_id`. On an error from a wait
+   * that a keyed call started after the platform accepted it — a
+   * {@link TimeoutError}, an {@link OperationFailedError}, or a failed poll
+   * from `snapshots.restore()` — it is the operation that was being waited on,
+   * and {@link idempotencyKey} is then the key the call was sent with: read
+   * the operation with `operations.get(err.operationId)` rather than sending
+   * the call again under a new key, which would start it a second time.
+   */
+  operationId?: string;
 }
 
 /**
@@ -279,7 +290,7 @@ export class APIError extends MandalaError {
    * a `5xx` answer to one, carry it. Read it with `operations.get()` to learn
    * how the call ended.
    */
-  readonly operationId?: string;
+  override readonly operationId?: string;
   /**
    * The computer a keyed create or clone made, from the body's `computer_id`,
    * when it named one: a `409` `idempotency_in_progress` carries it once the
@@ -1413,6 +1424,63 @@ export class OriginResponseError extends APIError {
  */
 export class OriginTLSError extends APIError {
   override name = 'OriginTLSError';
+}
+
+/**
+ * The platform accepted a call to finish in the background (202) and named no
+ * operation to wait on, so this client cannot tell when, or whether, it ended.
+ *
+ * Raised by `snapshots.restore()` when it was asked to wait (the default): the
+ * restore may still be running, or may have failed, and nothing in the answer
+ * says which. Read the computer for how it ended. {@link idempotencyKey} is
+ * the key the call was sent with: sending the same call again under it gets
+ * the platform's first answer rather than starting a second restore. {@link
+ * raw} is that answer. Not transient: waiting again cannot learn more.
+ */
+export class AcceptedUnconfirmedError extends MandalaError {
+  override name = 'AcceptedUnconfirmedError';
+  /** This error's code, the same in the CLI's error output. */
+  readonly code = 'accepted_unconfirmed';
+  constructor(
+    message: string,
+    /** The platform's answer, as it came. */
+    readonly raw: Record<string, unknown>,
+    idempotencyKey: string,
+  ) {
+    super(message);
+    this.idempotencyKey = idempotencyKey;
+  }
+}
+
+/**
+ * A wait was cancelled after the platform accepted the call it was waiting on.
+ *
+ * What `snapshots.restore()` rejects with when its `signal` aborts after the
+ * platform accepted the restore. Cancelling stopped the wait, not the call:
+ * {@link idempotencyKey} and {@link operationId} are that call's own, so read
+ * the operation for how it ended, and send the call again only under that key.
+ * `cause` is the signal's reason (an `AbortError`, the `TimeoutError` of an
+ * `AbortSignal.timeout()`, or whatever it was aborted with), never written to,
+ * since one signal can cancel several calls. Its `name` is `AbortError`, so
+ * code that recognises a cancellation by name still does.
+ */
+export class WaitCancelledError extends MandalaError {
+  override name = 'AbortError';
+}
+
+/**
+ * A wait for a call the platform had accepted failed with something this SDK
+ * did not raise: what a custom `fetch` rejected a poll with, a `TypeError`, or
+ * an abort that was not the caller's own `signal`.
+ *
+ * What `snapshots.restore()` rejects with in that case, with the failure as
+ * `cause`. The call was accepted and may still be running:
+ * {@link idempotencyKey} and {@link operationId} are its own, so read the
+ * operation for how it ended, and send the call again only under that key.
+ * Not a cancellation, and not transient.
+ */
+export class WaitFailedError extends MandalaError {
+  override name = 'WaitFailedError';
 }
 
 /** A wait helper gave up before the computer reached the expected state. */

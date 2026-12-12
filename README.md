@@ -3490,7 +3490,7 @@ so it runs beside its source; if that fails it is left stopped, and starting it
 boots its disk fresh.
 
 ```ts
-await client.snapshots.restore(snap.id);            // back onto its source
+await client.snapshots.restore(snap.id);            // back onto its source, waits
 await client.snapshots.delete(snap.id);             // waits for the row to go
 ```
 
@@ -3600,6 +3600,36 @@ month still has the history it had. Boundaries are cut in UTC whatever timezone
 the schedule runs in. A zero turns that tier off. Only snapshots with `auto` set
 are ever aged out: one you took by hand is yours until you delete it, which is
 also how you keep something past the window.
+
+**`restore()` returns once the restore is done.** It asks the platform to answer
+as soon as the restore is accepted, and when it does, waits on the restore's
+operation: up to **45 minutes** by default, polling every 2s, with `timeoutMs`
+and `pollMs` to change both. A failed restore throws `OperationFailedError`
+(`restore_failed`, `lost`, ...). A platform that answers only once the restore
+has finished needs no wait, and the call returns at once. `{ wait: false }`
+returns as soon as the platform answers: the ack's `running` is `true` while
+the restore is still under way, and `operationId` is what to pass to
+`client.operations.wait()`. A second restore of the same computer while one is
+running throws `ConflictError`.
+
+Once the platform has accepted a restore, every error from the wait —
+`TimeoutError`, `OperationFailedError`, a poll that failed — carries
+`err.operationId` (the restore's operation) and `err.idempotencyKey` (the key
+the restore was sent with, yours or the generated one). The restore is running
+or ran: read the operation, and if you send the restore again, send it with
+`{ idempotencyKey: err.idempotencyKey }`, never a new key, which would start a
+second restore. An acceptance that names no operation cannot be waited on, so
+with `wait` on it throws `AcceptedUnconfirmedError` (`code`
+`accepted_unconfirmed`), with the answer in `raw` and the key in
+`idempotencyKey`: read the computer for how the restore ended. Cancelling the
+wait with `signal` stops the waiting, not the restore: it rejects with a
+`WaitCancelledError` named `AbortError`, carrying that restore's own key and
+operation, with the signal's reason as `cause` (restores sharing one signal
+each get their own). A wait that fails with something the SDK did not raise
+(a custom `fetch` rejecting a poll, an abort that was not your `signal`)
+rejects with a `WaitFailedError` carrying the same two fields, with the
+failure as `cause`. The CLI exits non-zero for each of these (130 for
+Ctrl-C) and prints the key and the operation.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
 is what works there, because a restore puts the disk back on a source that no
@@ -5250,8 +5280,10 @@ version. Retire without `--version` retires every version of that template name.
 Snapshot create and delete wait for completion by default. Both accept
 `--timeout-ms`, `--poll-ms`, and `--no-wait`. With `--no-wait`, capture may return
 `state: "capturing"`; deletion reports `accepted: true, waited: false`. Acceptance
-is not proof of completion. `snapshots restore` restores the specified snapshot
-and prints the `operation_id` it recorded;
+is not proof of completion. `snapshots restore` restores the specified snapshot,
+waits for it to finish, and prints the `operation_id` it recorded; it takes
+`--timeout-ms`, `--poll-ms` and `--no-wait` too, and with `--no-wait` prints
+`running: true` for a restore still under way;
 `snapshots clone SNAPSHOT --name NAME` creates a new computer from one; add `--disk-only` to build
 a memory snapshot's clone from its disk, or `--inherit-secrets` to resume one of a computer that
 held secrets (the output's `memory_dropped` says when a session did not come across). Schedule set

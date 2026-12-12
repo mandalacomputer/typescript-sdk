@@ -5726,8 +5726,10 @@ export const operationIdOf = (d: unknown): string | undefined => {
  */
 export type LifecycleAck = {
   /**
-   * The operation this call recorded, already `succeeded`. `undefined` where the
-   * platform could not record one or predates operations; the call is done either way.
+   * The operation this call recorded. `undefined` where the platform could not
+   * record one or predates operations. For a call that returns once its work is
+   * done the operation has `succeeded`; a {@link RestoreAck} with
+   * `running: true` names one that may still be running.
    */
   operationId?: string;
   raw: Record<string, unknown>;
@@ -5740,6 +5742,27 @@ export function toLifecycleAck(d: unknown): LifecycleAck {
     raw: isRecord(d) ? { ...d } : {},
   };
 }
+
+/**
+ * What {@link Snapshots.restore} returns: a {@link LifecycleAck}, and whether
+ * the restore was still running when the call returned (OPL-6761).
+ *
+ * The platform may answer a restore as soon as it has accepted it (202), with
+ * the restore still under way, or once it has finished (200). By default
+ * `restore()` waits out the first case on the operation, so the ack it returns
+ * has `running: false` and `operationId` names an operation that `succeeded`.
+ */
+export type RestoreAck = LifecycleAck & {
+  /**
+   * `true` when the platform accepted the restore but had not finished it, and
+   * this call did not wait: with `wait: false`, or on an acceptance that named
+   * no operation to wait on. The restore's outcome is then the operation's —
+   * pass `operationId` to `operations.wait()` — and it may still fail. With no
+   * `operationId` there is nothing to wait on; read the computer instead.
+   * `false` means the restore is done.
+   */
+  running: boolean;
+};
 
 // --- account closure ------------------------------------------------------
 

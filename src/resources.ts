@@ -21,6 +21,7 @@ import {
   strandedText,
 } from './computer.js';
 import {
+  AcceptedUnconfirmedError,
   type APIError,
   type AuthenticationError,
   ConflictError,
@@ -34,6 +35,8 @@ import {
   TimeoutError,
   type UnavailableError,
   ValidationError,
+  WaitCancelledError,
+  WaitFailedError,
 } from './errors.js';
 import type {
   AccountClosure,
@@ -55,6 +58,7 @@ import type {
   PublicUrl,
   PublicUrlList,
   PublishedTemplate,
+  RestoreAck,
   Retention,
   RetiredTemplates,
   Secret,
@@ -124,7 +128,13 @@ import {
   unmatchableRows,
 } from './models.js';
 import * as P from './paths.js';
-import { idempotencyHeaders, type Listing, type SSEEvent, type Transport } from './transport.js';
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  idempotencyHeaders,
+  type Listing,
+  type SSEEvent,
+  type Transport,
+} from './transport.js';
 import {
   checkWait,
   deadlineSignal,
@@ -1016,6 +1026,77 @@ const deleteTimeoutText = (w: {
     : `${gaveUp}no poll finished before the deadline did, so nothing about the deletion was ever read`;
 };
 
+/**
+ * How long {@link Snapshots.restore} waits for a restore the platform accepted
+ * before finishing it. A restore of a large snapshot or a long chain can take
+ * tens of minutes, and fetching the snapshot alone is allowed about half an
+ * hour, so the default is longer than that rather than the operation wait's own.
+ */
+const SNAP_RESTORE_WAIT_MS = 2_700_000;
+const SNAP_RESTORE_POLL_MS = 2_000;
+
+/**
+ * `err`, carrying the idempotency key and operation of a restore the platform
+ * accepted, so the caller can find out how it ended without starting another.
+ *
+ * A CANCELLED wait is always wrapped in a fresh {@link WaitCancelledError},
+ * with whatever it was rejected with as `cause`, and the caller's reason is
+ * never written to. One `AbortSignal` can cancel several calls, and they all
+ * reject with the same reason object: fields set on it by one restore would
+ * read as another's, and naming the wrong restore's key is how a resend starts
+ * a second one. Otherwise an error this SDK raised for this wait gets the two
+ * fields (any already set are kept), and anything else is wrapped in a
+ * {@link WaitFailedError} that carries them, with it as `cause`.
+ */
+function withRestoreRecovery(
+  err: unknown,
+  idempotencyKey: string,
+  operationId: string,
+  cancelled: boolean,
+): unknown {
+  if (cancelled) {
+    const wrapped = new WaitCancelledError(
+      `the wait for restore operation ${operationId} was cancelled; the restore was accepted ` +
+        'and may still be running',
+      { cause: err },
+    );
+    wrapped.idempotencyKey = idempotencyKey;
+    wrapped.operationId = operationId;
+    return wrapped;
+  }
+  if (err instanceof MandalaError) {
+    err.idempotencyKey ??= idempotencyKey;
+    err.operationId ??= operationId;
+    return err;
+  }
+  // Anything else — what a custom `fetch` rejected a poll with, an abort that
+  // was not the caller's, a `TypeError` — is not this SDK's to annotate, and
+  // passing it on bare would lose the two fields. A fresh error carries them,
+  // with it as `cause`.
+  const wrapped = new WaitFailedError(
+    `the wait for restore operation ${operationId} failed: ${describeCause(err)}; the restore ` +
+      'was accepted and may still be running',
+    { cause: err },
+  );
+  wrapped.idempotencyKey = idempotencyKey;
+  wrapped.operationId = operationId;
+  return wrapped;
+}
+
+/** A thrown value, in a few words, for a message. */
+const describeCause = (err: unknown): string =>
+  err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+
+/** Whether an operation id from an answer is one a wait can be sent for. */
+const isUsableOperationId = (id: string): boolean => {
+  try {
+    P.operation(id);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export class Snapshots {
   #t: Transport;
 
@@ -1140,25 +1221,116 @@ export class Snapshots {
   }
 
   /**
-   * Roll a computer back to a snapshot, replacing its current disk.
+   * Roll a computer back to a snapshot, replacing its current disk, and wait
+   * for the restore to finish.
    *
    * Refused on an orphaned snapshot — {@link clone} is what works there, because
    * a restore puts the disk back on a source that no longer exists.
    *
-   * Done when this returns. The answer's `operationId` names the operation the
-   * platform recorded for it, already `succeeded`; it is absent where none
-   * could be recorded, and the restore happened either way.
+   * Done when this returns, by default. The request asks the platform to answer
+   * as soon as it has accepted the restore (`Prefer: respond-async`), since a
+   * restore of a large snapshot or a long chain can take longer than an HTTP
+   * request survives. When it does — 202, with an `operation_id` — this waits
+   * on that operation with {@link Operations.wait}, and throws
+   * {@link OperationFailedError} if the restore fails (codes such as
+   * `restore_failed` or `lost`; an unknown code is a failure too, with the
+   * platform's sentence). When the platform answers 200 the restore has already
+   * finished, and this returns at once: that is what a platform that cannot
+   * answer early, or that predates the preference, always does.
+   *
+   * Every refusal still arrives on the request, with the status it always had.
+   * A second restore of the same computer while one is running is
+   * {@link ConflictError}, and worth retrying once the first has ended.
+   *
+   * `timeoutMs` bounds the wait, not the request, and defaults to 45 minutes; a
+   * {@link TimeoutError} stops only the waiting, never the restore. `pollMs`
+   * defaults to 2 seconds. Both are checked before anything is sent.
+   *
+   * `wait: false` returns as soon as the platform answers. The ack's
+   * {@link RestoreAck.running} is then `true` when the restore was accepted and
+   * is still under way — pass its `operationId` to {@link Operations.wait} —
+   * and `false` when it had already finished.
+   *
+   * An acceptance that names no operation cannot be waited on. With `wait`
+   * on, that throws {@link AcceptedUnconfirmedError}, carrying the answer and
+   * the `idempotencyKey` the call was sent with: the restore may still be
+   * running, so read the computer, and send the restore again only under that
+   * key. With `wait: false` it is returned as `running: true` with no
+   * `operationId`.
+   *
+   * An error from the wait itself — {@link TimeoutError},
+   * {@link OperationFailedError}, or a poll that failed — is thrown as it is,
+   * with `err.operationId` set to the restore's operation and
+   * `err.idempotencyKey` to the key the call was sent with (the one passed, or
+   * the one generated). The restore was accepted either way: read the
+   * operation, and if the call is sent again, send it under that key, never a
+   * new one, which would start a second restore.
+   *
+   * Cancelling with `signal` stops the wait, not the restore, and rejects with
+   * a {@link WaitCancelledError} carrying the same two fields: named
+   * `AbortError`, with the signal's reason (or whatever the cancelled poll
+   * threw) as `cause`. The reason itself is never thrown or written to, so
+   * restores sharing one signal each report their own key and operation.
+   * A failure of the wait from outside this SDK — something a custom `fetch`
+   * threw, or an abort that was not `signal`'s — is wrapped in
+   * {@link WaitFailedError}, with the same two fields and the failure as
+   * `cause`.
+   *
+   * The returned `operationId` names the operation the platform recorded for
+   * the restore. It is absent where none could be recorded; on an ack with
+   * `running: false` the restore happened either way.
    */
   async restore(
     snapshotId: string,
-    opts: CallOptions & IdempotencyOptions = {},
-  ): Promise<LifecycleAck> {
-    return toLifecycleAck(
-      await this.#t.json('POST', P.snapshotAction(snapshotId, 'restore'), {
-        headers: idempotencyHeaders(opts.idempotencyKey),
-        signal: opts.signal,
-      }),
+    opts: { wait?: boolean } & WaitOptions & CallOptions & IdempotencyOptions = {},
+  ): Promise<RestoreAck> {
+    const { timeoutMs = SNAP_RESTORE_WAIT_MS, pollMs = SNAP_RESTORE_POLL_MS, signal } = opts;
+    const waitForIt = P.flag(opts.wait, 'wait') ?? true;
+    checkWait(timeoutMs, pollMs);
+    const headers = idempotencyHeaders(opts.idempotencyKey);
+    // The key this call was sent with, one the caller passed or the fresh one
+    // generated for them: a restore the platform accepted is recovered by it.
+    const key = headers[IDEMPOTENCY_KEY_HEADER] as string;
+    let status = 0;
+    const data = await this.#t.json(
+      'POST',
+      P.snapshotAction(snapshotId, 'restore'),
+      { headers: { ...headers, Prefer: 'respond-async' }, signal },
+      (s) => {
+        status = s;
+      },
     );
+    const ack = toLifecycleAck(data);
+    // 202 is the platform saying it accepted the restore and has not finished
+    // it; any other success is a restore that is already done.
+    const running = status === 202;
+    if (!running || !waitForIt) return { ...ack, running };
+    const operationId = ack.operationId;
+    if (operationId === undefined || !isUsableOperationId(operationId)) {
+      throw new AcceptedUnconfirmedError(
+        `the restore of ${snapshotId} was accepted, but the answer named no operation to wait ` +
+          'on, so whether it has finished is not known: read the computer for how it ended, ' +
+          `and send the restore again only under idempotency key ${key}`,
+        ack.raw,
+        key,
+      );
+    }
+    try {
+      await new Operations(this.#t).wait(operationId, { timeoutMs, pollMs, signal });
+    } catch (err) {
+      // The restore was accepted, so whatever ended the wait — a timeout, the
+      // restore failing, a poll that could not be read — leaves the caller
+      // holding a call that ran. The key and the operation are how to find out
+      // how it ended without starting another.
+      //
+      //
+      // A CANCELLATION is no different: aborting the signal stops the wait,
+      // never the restore. It rejects with a {@link WaitCancelledError} of this
+      // restore's own, named `AbortError`, with the signal's reason as `cause`;
+      // see {@link withRestoreRecovery} for why the reason is never used itself.
+      throw withRestoreRecovery(err, key, operationId, signal?.aborted === true);
+    }
+    return { ...ack, running: false };
   }
 
   /**

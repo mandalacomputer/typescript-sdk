@@ -2005,14 +2005,178 @@ describe('snapshots', () => {
     const h = harness();
     const result = await h.run(['snapshots', 'restore', 'snapshot-8']);
     expect(h.rec.routes()).toEqual([['POST', 'snapshots/snapshot-8/restore']]);
-    expect(result.frames[0].data).toEqual({ id: 'snapshot-8', restored: true, operation_id: null });
+    expect(result.frames[0].data).toEqual({
+      id: 'snapshot-8',
+      restored: true,
+      running: false,
+      waited: true,
+      operation_id: null,
+    });
     const op = 'op_0123456789abcdef01234567';
     const acked = harness((call) =>
       call.path.endsWith('/restore') ? json({ ok: true, operation_id: op }) : anyRoute(call),
     );
     const named = await acked.run(['snapshots', 'restore', 'snapshot-8']);
-    expect(named.frames[0].data).toEqual({ id: 'snapshot-8', restored: true, operation_id: op });
+    expect(named.frames[0].data).toEqual({
+      id: 'snapshot-8',
+      restored: true,
+      running: false,
+      waited: true,
+      operation_id: op,
+    });
   });
+
+  it.each([true, false])(
+    'restores an accepted snapshot restore with no-wait=%s (OPL-6761)',
+    async (noWait) => {
+      const op = 'op_0123456789abcdef01234567';
+      const h = harness((call) =>
+        call.path.endsWith('/restore')
+          ? json({ ok: true, operation_id: op }, { status: 202 })
+          : call.path === `/operations/${op}`
+            ? json({ ...OPERATION, id: op, kind: 'restore' })
+            : anyRoute(call),
+      );
+      const result = await h.run([
+        'snapshots',
+        'restore',
+        'snapshot-8',
+        '--poll-ms',
+        '1',
+        ...(noWait ? ['--no-wait'] : []),
+      ]);
+      expect(h.rec.routes()).toEqual([
+        ['POST', 'snapshots/snapshot-8/restore'],
+        ...(noWait ? [] : [['GET', `operations/${op}`]]),
+      ]);
+      expect(result.frames[0].data).toEqual({
+        id: 'snapshot-8',
+        restored: !noWait,
+        running: noWait,
+        waited: !noWait,
+        operation_id: op,
+      });
+    },
+  );
+
+  it('exits non-zero on an accepted restore that names no operation, with its key (OPL-6761)', async () => {
+    const h = harness((call) =>
+      call.path.endsWith('/restore') ? json({ ok: true }, { status: 202 }) : anyRoute(call),
+    );
+    const result = await h.run([
+      'snapshots',
+      'restore',
+      'snapshot-8',
+      '--idempotency-key',
+      'k-cli',
+    ]);
+    expect(result.code).not.toBe(0);
+    expect(h.rec.routes()).toEqual([['POST', 'snapshots/snapshot-8/restore']]);
+    const error = result.frames.at(-1).error;
+    expect(error.code).toBe('accepted_unconfirmed');
+    expect(error.idempotency_key).toBe('k-cli');
+    const noWait = await harness((call) =>
+      call.path.endsWith('/restore') ? json({ ok: true }, { status: 202 }) : anyRoute(call),
+    ).run(['snapshots', 'restore', 'snapshot-8', '--no-wait']);
+    expect(noWait.code).toBe(0);
+    expect(noWait.frames[0].data).toEqual({
+      id: 'snapshot-8',
+      restored: false,
+      running: true,
+      waited: false,
+      operation_id: null,
+    });
+  });
+
+  it.each([
+    ['failed', 'operation_failed'],
+    ['running', 'timeout'],
+  ])(
+    'keeps the key and the operation of an accepted restore whose wait ended %s (OPL-6761)',
+    async (state, code) => {
+      const op = 'op_0123456789abcdef01234567';
+      const h = harness((call) =>
+        call.path.endsWith('/restore')
+          ? json({ ok: true, operation_id: op }, { status: 202 })
+          : call.path === `/operations/${op}`
+            ? json({
+                ...OPERATION,
+                id: op,
+                kind: 'restore',
+                state,
+                ...(state === 'failed'
+                  ? { error: { code: 'restore_failed', message: 'It stopped.' } }
+                  : { finished_at: null }),
+              })
+            : anyRoute(call),
+      );
+      const result = await h.run([
+        'snapshots',
+        'restore',
+        'snapshot-8',
+        '--idempotency-key',
+        'k-wait',
+        '--timeout-ms',
+        '30',
+        '--poll-ms',
+        '1',
+      ]);
+      expect(result.code).not.toBe(0);
+      const error = result.frames.at(-1).error;
+      expect(error.code).toBe(code);
+      expect(error.idempotency_key).toBe('k-wait');
+      expect(error.operation_id).toBe(op);
+    },
+  );
+
+  it('keeps the key and the operation when Ctrl-C ends the wait for an accepted restore (OPL-6761)', async () => {
+    const op = 'op_0123456789abcdef01234567';
+    const h = harness((call) =>
+      call.path.endsWith('/restore')
+        ? json({ ok: true, operation_id: op }, { status: 202 })
+        : new Promise<Response>(() => {}),
+    );
+    const pending = h.run(['snapshots', 'restore', 'snapshot-8', '--idempotency-key', 'k-sigint']);
+    await vi.waitFor(() => expect(h.rec.calls).toHaveLength(2));
+    process.emit('SIGINT');
+    const result = await pending;
+    expect(result.code).toBe(130);
+    const error = result.frames.at(-1).error;
+    expect(error.code).toBe('cancelled');
+    expect(error.idempotency_key).toBe('k-sigint');
+    expect(error.operation_id).toBe(op);
+  });
+
+  it.each([
+    ['an abort that was not Ctrl-C', () => new DOMException('aborted elsewhere', 'AbortError')],
+    ['a fetch TypeError', () => new TypeError('fetch failed')],
+  ])(
+    'keeps the key and the operation when a poll fails with %s (OPL-6761)',
+    async (_label, failure) => {
+      const op = 'op_0123456789abcdef01234567';
+      const h = harness((call) => {
+        if (call.path.endsWith('/restore'))
+          return json({ ok: true, operation_id: op }, { status: 202 });
+        throw failure();
+      });
+      const result = await h.run([
+        'snapshots',
+        'restore',
+        'snapshot-8',
+        '--idempotency-key',
+        'k-poll',
+        '--timeout-ms',
+        '50',
+        '--poll-ms',
+        '1',
+      ]);
+      expect(result.code).toBe(1);
+      const error = result.frames.at(-1).error;
+      expect(error.code).not.toBe('cancelled');
+      expect(error.idempotency_key).toBe('k-poll');
+      expect(error.operation_id).toBe(op);
+    },
+  );
 
   it('reads builds, one build, its progress and the template schema', async () => {
     const h = harness();

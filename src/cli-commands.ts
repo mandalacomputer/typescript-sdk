@@ -2547,11 +2547,19 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
       case 'snapshots create':
         return output.result(raw(await (await computer()).snapshot(capture)));
       case 'snapshots restore': {
-        // The ack names the operation to read for how the restore ended.
-        const ack = await client.snapshots.restore(target, keyed);
+        // Done when it returns unless `--no-wait`: the SDK waits on a restore
+        // the platform accepted before finishing. `running` says one was not
+        // waited on; the ack names the operation to read for how it ended.
+        const ack = await client.snapshots.restore(target, {
+          ...keyed,
+          ...wait,
+          wait: !b('no-wait'),
+        });
         return output.result({
           id: target,
-          restored: true,
+          restored: !ack.running,
+          running: ack.running,
+          waited: !b('no-wait'),
           operation_id: ack.operationId ?? null,
         });
       }
@@ -2893,13 +2901,31 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
         .find(
           (value): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value),
         );
+      // A call the platform had already accepted when the wait for it was
+      // cancelled (a snapshot restore) carries its key and operation: Ctrl-C
+      // stopped the waiting, not the call, so they are what say how it ended.
+      const accepted = error as { idempotencyKey?: unknown; operationId?: unknown } | null;
+      const key =
+        accepted && typeof accepted === 'object' && typeof accepted.idempotencyKey === 'string'
+          ? accepted.idempotencyKey
+          : undefined;
+      const operationId =
+        accepted && typeof accepted === 'object' && typeof accepted.operationId === 'string'
+          ? accepted.operationId
+          : undefined;
+      const recovery = {
+        ...(key === undefined ? {} : { idempotencyKey: key }),
+        ...(operationId === undefined ? {} : { operationId }),
+      };
       return output.error(
         new CliError(
           'cancelled',
           id
             ? `Cancelled. Retain upload ID ${id}; resume with files upload --upload-id and the unchanged source, or inspect/cancel staging with the SDK.`
-            : 'Cancelled',
-          id ? { uploadId: id } : undefined,
+            : operationId !== undefined
+              ? 'Cancelled waiting; the call was accepted and may still be running'
+              : 'Cancelled',
+          id ? { uploadId: id } : Object.keys(recovery).length > 0 ? recovery : undefined,
         ),
         130,
         watching,

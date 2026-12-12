@@ -153,6 +153,7 @@ export {
 } from './computer.js';
 export type { ErrorMetadata, RateLimitInfo, RetainedOutputReason } from './errors.js';
 export {
+  AcceptedUnconfirmedError,
   APIError,
   AuthenticationError,
   ComputerNotRunningError,
@@ -185,6 +186,8 @@ export {
   trialUnavailable,
   UnavailableError,
   ValidationError,
+  WaitCancelledError,
+  WaitFailedError,
 } from './errors.js';
 export type {
   ComputerEvent,
@@ -285,6 +288,7 @@ export type {
   PublicUrl,
   PublicUrlList,
   PublishedTemplate,
+  RestoreAck,
   Retention,
   RetiredTemplates,
   Role,

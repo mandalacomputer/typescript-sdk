@@ -9,6 +9,56 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `snapshots.restore(id, { wait: false })` returns as soon as the platform
+  answers, with `running` saying whether to wait on `operationId` yourself.
+  An acceptance that names no operation is returned with `running: true` and
+  no `operationId`, since there is nothing to wait on.
+- `AcceptedUnconfirmedError` (`code` `accepted_unconfirmed`): what
+  `snapshots.restore()` throws, when asked to wait, on an acceptance that
+  names no operation (missing, empty or unusable). It carries the answer as
+  `raw` and the call's `idempotencyKey`; the restore may still be running, so
+  read the computer, and send the restore again only under that key. The CLI
+  exits non-zero for it.
+- `MandalaError.operationId`: the operation an error is about. After the
+  platform accepted a restore, an error from the wait (`TimeoutError`,
+  `OperationFailedError`, a failed poll) keeps its class and carries the
+  restore's `operationId` and the `idempotencyKey` it was sent with, so a
+  resend uses the same key rather than starting a second restore. The CLI's
+  error output keeps both, including for `operation_failed`.
+- Cancelling `snapshots.restore()`'s wait with its `signal` after the platform
+  accepted the restore stops the wait, not the restore, and rejects with the
+  new `WaitCancelledError`: named `AbortError`, carrying that restore's own
+  `idempotencyKey` and `operationId`, with the signal's reason as `cause`. The
+  reason itself is never thrown or written to, so restores cancelled through
+  one signal each report their own key and operation. The CLI's Ctrl-C output
+  (exit 130) keeps both.
+- `WaitFailedError`: what `snapshots.restore()` rejects with when the wait
+  after the platform accepted the restore fails with something the SDK did
+  not raise (a custom `fetch` rejecting a poll, an abort that was not the
+  caller's `signal`). It carries the restore's `idempotencyKey` and
+  `operationId`, with the failure as `cause`; it is not a cancellation and
+  not transient. The CLI's error output keeps both fields.
+- CLI: `snapshots restore` takes `--no-wait`, `--timeout-ms` and `--poll-ms`
+  like `snapshots create` and `delete`, and prints `running` and `waited`.
+
+### Changed
+
+- `snapshots.restore()` asks the platform to answer as soon as the restore is
+  accepted (`Prefer: respond-async`), so a long restore no longer has to fit
+  inside one request (OPL-6761). It still returns once the restore is done:
+  when the platform answers 202, it waits on the restore's operation (default
+  45 minutes, `timeoutMs` and `pollMs` to change it) and throws
+  `OperationFailedError` if the restore fails. A 200 is a restore already
+  finished, as before, and returns at once; a platform that cannot answer
+  early always answers that way. A second restore of the same computer while
+  one is running is a `ConflictError`.
+- `snapshots.restore()` returns a `RestoreAck`: a `LifecycleAck` with
+  `running`, which is `true` when the restore was accepted and is still under
+  way. The `LifecycleAck.operationId` docs no longer say the operation has
+  always already succeeded.
+
 ## [0.32.0] - 2026-12-11
 
 ### Added
