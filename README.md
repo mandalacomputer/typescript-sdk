@@ -1223,17 +1223,23 @@ promoted onto the event: `window`, `windowId`, `pid`, `exitCode`, `lost`,
 `selection`, `watch`, `path`, `kind`, `dir`, `armed`, `lostReason`, `status`,
 `previous`, `idleSeconds`, `oldestCursor`, `detail`.
 
-When connecting your own WebSocket client, use the returned `events_url`,
-including its desktop capability — in the URL as returned, or, where
-`vnc.subprotocolAuth` is true, moved into the handshake as described under
+When connecting your own WebSocket client, use the returned `events_url` with
+the controlling credential, `vnc.token` — where `vnc.subprotocolAuth` is true,
+in the handshake as described under
 [Showing somebody the desktop](#showing-somebody-the-desktop). A REST Bearer
 key alone is insufficient; a REST call to the events path returns guidance to
-use `events_url`. `events()` opens the socket itself and moves the credential
-out of the URL where the computer allows it; a `webSocket` factory you pass is
-handed only a URL, so a stream opened through one keeps the credential in it.
-That URL form is deprecated and refused from 2027-01-11 (see below): before
-then, drop the factory, or have it move the credential into the handshake
-itself as shown there.
+use `events_url`. `events()` opens the socket itself, takes the credential from
+`vnc.token` rather than out of the URL, and sends it in the handshake where the
+computer allows it, so it works the same whether or not the URL carries
+`?token=`.
+
+A `webSocket` factory you pass is called as `(url, protocols?)`. Open the
+stream with `webSocketProtocols: true` once your factory hands `protocols` to
+its socket (`new WebSocket(url, protocols)`): it then gets the URL without
+`token` and the credential in `protocols`, like the default path. Without that
+option a factory is handed the URL as the platform returned it, `?token=` and
+all, which is deprecated and refused from 2027-01-11 (see below); a returned
+URL that carries no `token` is handed over with its `protocols` either way.
 
 **It keeps your place.** Every event carries an opaque cursor, and the position
 after the last event you actually *consumed* is what a reconnect resumes from —
@@ -3042,16 +3048,19 @@ the client asking politely:
 Neither is your API key, which is every computer on the account, forever. Both
 end when the computer restarts.
 
-**`vnc.subprotocolAuth` says the credential can stay out of the URL.** Every
-socket URL above carries its credential in a `token` query parameter. That
-form is deprecated as of 2026-12-12 and stops working on 2027-01-11: from that
-date a socket that presents its credential only as `?token=` is refused with
-the `401` a missing credential gets. Where `subprotocolAuth` is true, the
+**`vnc.subprotocolAuth` says the credential can stay out of the URL.** Each
+socket's credential has a field of its own: `vnc.token` for `url`,
+`terminalUrl` and `eventsUrl`, and `vnc.viewToken` for `viewUrl`. The socket
+URLs also carry it today, in a `token` query parameter; do not read it from
+there, because the URLs are not promised to keep carrying it. That form is
+deprecated as of 2026-12-12 and stops working on 2027-01-11: from that date a
+socket that presents its credential only as `?token=` is refused with the
+`401` a missing credential gets. Where `subprotocolAuth` is true, the
 computer's sockets also accept it in the handshake instead: open the URL with
-`token` removed (keep every other parameter) and offer two subprotocols, the
-socket's own — `binary` for `url` and `viewUrl`, `mandala.v1` for
+any `token` removed (keep every other parameter) and offer two subprotocols,
+the socket's own — `binary` for `url` and `viewUrl`, `mandala.v1` for
 `terminalUrl` and `eventsUrl` — and `mandala.auth.` followed by the credential
-as base64url without padding:
+from its field as base64url without padding:
 
 ```ts
 const b64url = (s: string) =>
@@ -3075,7 +3084,8 @@ credential. Where the field is false, the URL as it is is the only form that
 computer takes (offering a subprotocol nobody answers fails the handshake), and
 it is refused from 2027-01-11 like any other `?token=` socket: check before
 then that the computers you use report `subprotocolAuth` true. `events()` and
-`mandala terminal` make this choice for you.
+`mandala terminal` make this choice for you, with the credential from its
+field.
 
 **`vnc.clipboard` says whether the clipboard crosses this socket**, so it is
 read rather than worked out. It is true where the platform provisioned both
@@ -5964,8 +5974,8 @@ platform that starts returning more must not break older clients.
 **No dependencies.** `fetch` and `WebSocket` are both global on Node 22. A
 websocket library would have been this package's only runtime dependency,
 carried by every user of the library for the sake of one CLI command and the
-event stream. Both take a factory (`events({ webSocket })`) for anyone who wants
-a different implementation.
+event stream. The stream takes a factory (`events({ webSocket })`) for anyone
+who wants a different implementation.
 
 **An event is one flat shape, not a discriminated union.** A union needs a
 member for "a type this build has never heard of", and in TypeScript that
