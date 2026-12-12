@@ -22,11 +22,13 @@ This is the summary you read to decide whether to upgrade.
   is true, with no factory of your own and a URL carrying exactly one
   readable `token` (as the platform's do; a URL that does not is opened as
   given). What still sends `?token=`, and so stops working on that date:
-  - **An `events({ webSocket })` factory of your own.** A factory is handed a
-    URL and nothing else, so a stream opened through one keeps the credential
-    in `?token=` and is refused from 2027-01-11. This version has no way to
-    hand a factory the subprotocols: open the stream without one (the global
-    `WebSocket`, the default) before then.
+  - **An `events({ webSocket })` factory of your own that opens the URL it is
+    handed as it is.** A factory is handed a URL with the credential in
+    `?token=` and no subprotocols, so one that connects to that URL unchanged
+    is refused from 2027-01-11. Before then, either open the stream without a
+    factory (the global `WebSocket`, the default), or have the factory take
+    `token` out of the URL and offer `mandala.v1` and the `mandala.auth.`
+    entry itself, as the README shows for your own client.
   - **Your own client opening `vnc.url`, `vnc.viewUrl`, `vnc.terminalUrl` or
     `vnc.eventsUrl` as given.** Open it without `token` and offer the
     credential as the subprotocol entry, as the README shows under "Showing

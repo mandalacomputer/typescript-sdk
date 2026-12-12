@@ -1231,8 +1231,9 @@ key alone is insufficient; a REST call to the events path returns guidance to
 use `events_url`. `events()` opens the socket itself and moves the credential
 out of the URL where the computer allows it; a `webSocket` factory you pass is
 handed only a URL, so a stream opened through one keeps the credential in it.
-That URL form is deprecated and refused from 2027-01-11 (see below), so drop
-the factory before then.
+That URL form is deprecated and refused from 2027-01-11 (see below): before
+then, drop the factory, or have it move the credential into the handshake
+itself as shown there.
 
 **It keeps your place.** Every event carries an opaque cursor, and the position
 after the last event you actually *consumed* is what a reconnect resumes from —
