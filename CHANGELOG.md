@@ -19,8 +19,9 @@ This is the summary you read to decide whether to upgrade.
   subprotocol entry described under `vnc.subprotocolAuth`. Since 0.33.0,
   `events()` (and what is built on it, such as `waitFor()`) and
   `mandala terminal` already send it that way wherever `vnc.subprotocolAuth`
-  is true, with no factory of your own. What still sends `?token=`, and so
-  stops working on that date:
+  is true, with no factory of your own and a URL carrying exactly one
+  readable `token` (as the platform's do; a URL that does not is opened as
+  given). What still sends `?token=`, and so stops working on that date:
   - **An `events({ webSocket })` factory of your own.** A factory is handed a
     URL and nothing else, so a stream opened through one keeps the credential
     in `?token=` and is refused from 2027-01-11. This version has no way to
