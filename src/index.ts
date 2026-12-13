@@ -283,6 +283,7 @@ export type {
   OperationKind,
   OperationPage,
   OperationState,
+  OutOfMemory,
   PageContext,
   PageElement,
   PlatformSignal,

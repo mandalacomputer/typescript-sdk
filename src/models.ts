@@ -4285,6 +4285,23 @@ export type HostPaused = {
 };
 
 /**
+ * Why a stopped computer's last run ended because it ran out of memory on its
+ * host, and when.
+ */
+export type OutOfMemory = {
+  /**
+   * `memory_limit`: the emulator running it used more of its host's memory than
+   * the computer is allowed, and the host stopped it rather than let it take
+   * memory from other computers. `host_memory`: the host as a whole ran out of
+   * memory and this computer was the one stopped to free some. Open: the
+   * platform may add a reason.
+   */
+  reason: 'memory_limit' | 'host_memory' | (string & {});
+  /** When it was stopped, RFC 3339, UTC. */
+  at: string;
+};
+
+/**
  * One of the computer's nested diagnostics: `undefined` when absent or `null`,
  * and a refusal when present in a shape this client cannot read, rather than
  * reading it as nothing wrong.
@@ -4324,6 +4341,13 @@ export function toHostPaused(d: unknown, id = 'the computer'): HostPaused | unde
   const v = nestedRecord(d, what);
   if (!v) return undefined;
   return { reason: nonEmptyText(v, 'reason', what), since: nonEmptyText(v, 'since', what) };
+}
+
+export function toOutOfMemory(d: unknown, id = 'the computer'): OutOfMemory | undefined {
+  const what = `${id}'s out_of_memory`;
+  const v = nestedRecord(d, what);
+  if (!v) return undefined;
+  return { reason: nonEmptyText(v, 'reason', what), at: nonEmptyText(v, 'at', what) };
 }
 
 export function toEgressProxy(d: unknown, id = 'the computer'): EgressProxy | undefined {

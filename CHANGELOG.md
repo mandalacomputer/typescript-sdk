@@ -9,6 +9,35 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `Computer.outOfMemoryStop` (and the `OutOfMemory` type): on a `stopped`
+  computer whose last run ended because it ran out of memory on its host,
+  `{ reason, at }`, with `reason` `memory_limit` or `host_memory`. Its disk is
+  intact, unsaved memory is lost, and it can be started again at once; the
+  field goes when it is. A value this client cannot read throws rather than
+  reading as no such stop.
+
+### Changed
+
+- `isTransient()` answers `true` for a `503` with `reason: "contention"` from
+  `windowAction()` and `createBrowserConnection()`, as it already did for
+  `setClipboard()`: the host refused before sending anything to the guest, so
+  sending the same request again after the Retry-After is safe. The same 503
+  on other calls, such as `exec()`, stays final. The SDK still does not resend
+  either call itself.
+- `uploadFile()` waits out a chunk or status read refused with a `503` that has
+  no reason or `reason: "contention"` (the host's upload buffers all in use by
+  other uploads, or its guest agent refusing the write before sending it),
+  like the 429 it already waited out: it sleeps for the Retry-After (five
+  seconds when none is sent), reads status and resumes from the reported
+  offset, from the same budget of twelve. Before, the upload ended with the
+  503 partway through. A 503 with `reason: "draining"` or any other reason,
+  or one reporting a suspend, still ends it. A reasonless 503 can also mean
+  a chunk's reply was lost after it was written, so even on the first chunk
+  `uploadFile()` reads status rather than sending offset 0 again; a 404 there
+  means nothing was staged and it starts over at offset 0.
+
 ## [0.34.0] - 2026-12-12
 
 ### Added
