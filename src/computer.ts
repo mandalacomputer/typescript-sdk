@@ -64,7 +64,7 @@ import {
   type isTransient,
   MandalaError,
   type ModelProviderError,
-  markClipboardWriteBusy,
+  markBusyResendable,
   markReplayUnsafe,
   NotFoundError,
   type PlanLimitError,
@@ -74,6 +74,7 @@ import {
   TimeoutError,
   TooLargeError,
   type UnavailableError,
+  uploadBusy,
   ValidationError,
 } from './errors.js';
 import {
@@ -116,6 +117,7 @@ import type {
   InputBatchResult,
   InputContext,
   Move,
+  OutOfMemory,
   Point,
   PublicUrl,
   PublicUrlList,
@@ -161,6 +163,7 @@ import {
   toInputBatchResult,
   toInputContext,
   toMove,
+  toOutOfMemory,
   toPublicUrl,
   toPublicUrlList,
   toSchedule,
@@ -1420,6 +1423,19 @@ export class Computer {
    */
   get hostPaused(): HostPaused | undefined {
     return toHostPaused(this.#data.host_paused, this.id);
+  }
+
+  /**
+   * Why this computer's last run ended because it ran out of memory on its
+   * host, and when, or `undefined` when it did not (and on a platform, or a
+   * host, that does not report it).
+   *
+   * Present only while its {@link status} is `stopped`. Its disk is intact;
+   * whatever was only in its memory, such as unsaved work, is lost. It can be
+   * started again at once, and the field goes when it is.
+   */
+  get outOfMemoryStop(): OutOfMemory | undefined {
+    return toOutOfMemory(this.#data.out_of_memory, this.id);
   }
 
   /**
@@ -4099,6 +4115,13 @@ export class Computer {
    * method decoded the body as a bare window until OPL-4176 and threw on every
    * call; the platform has always answered
    * `{"ok":true,"gone":false,"window":{...}}`.
+   *
+   * An {@link UnavailableError} (503) with {@link APIError.reason}
+   * `contention` and a `retryAfterMs` means the host was holding as much
+   * guest-agent output as it has room for and refused the action before
+   * sending it to the guest: nothing was done, so {@link isTransient} answers
+   * true for it on this call. Wait the `retryAfterMs`, then send it again. The
+   * SDK does not resend it for you.
    */
   async windowAction(
     windowId: string,
@@ -4107,10 +4130,19 @@ export class Computer {
     opts: CallOptions = {},
   ): Promise<WindowResult> {
     const path = P.windowPath(this.id, windowId);
-    const data = await this.#t.json<Record<string, unknown>>('POST', path, {
-      body: P.windowBody({ action, ...geometry }),
-      signal: opts.signal,
-    });
+    const { signal } = opts;
+    let data: Record<string, unknown>;
+    try {
+      data = await this.#t.json<Record<string, unknown>>('POST', path, {
+        body: P.windowBody({ action, ...geometry }),
+        signal,
+      });
+    } catch (err) {
+      // A 503 `contention` here was refused before the action reached the
+      // guest, so sending it again is safe; see setClipboard() for the guard.
+      if (!(signal?.aborted && err === signal.reason)) markBusyResendable(err);
+      throw err;
+    }
     // `window` is legitimately `null` on a close and on an action the guest
     // could not describe, so the VALUE cannot be required. The KEY can, and has
     // to be: without it `{}` and `{"ok":true}` decode into the one outcome a
@@ -4258,7 +4290,7 @@ export class Computer {
     } catch (err) {
       // A cancelled call rethrows the caller's own abort reason, which may be
       // another route's 503 (a synchronous command's): that one stays final.
-      if (!(signal?.aborted && err === signal.reason)) markClipboardWriteBusy(err);
+      if (!(signal?.aborted && err === signal.reason)) markBusyResendable(err);
       throw err;
     }
   }
@@ -5995,8 +6027,13 @@ export class Computer {
    * anything is staged, so two uploads to one computer, or several to
    * computers on one host, take turns. This method waits that out: it sleeps
    * as asked (at most 30 seconds a time), reads the upload's status and goes
-   * on from the offset it reports. A status read refused the same way (a 429,
-   * or a {@link ConflictError} with reason `contention` while the other
+   * on from the offset it reports. A chunk refused with a 503
+   * ({@link UnavailableError}) with no reason or reason `contention` was also
+   * refused before anything was staged — the host's upload buffers were all in
+   * use by other uploads, or its guest agent could not take the write just
+   * then — and is waited out the same way (the Retry-After when one is sent,
+   * five seconds otherwise). A status read refused the same way (a 429, that
+   * 503, or a {@link ConflictError} with reason `contention` while the other
    * upload's chunk is being written) is waited out too. Twelve such refusals
    * in a row, chunk or status, with no chunk accepted between them end the
    * upload with that error, carrying the uploadId to resume with. `signal`
@@ -6048,7 +6085,13 @@ export class Computer {
           // chunk for this computer, or this account's share of the host's
           // upload buffers, is still in flight. Wait as asked, then resume from
           // the offset the platform reports, which is what it says to do.
-          if (!(error instanceof RateLimitError) || busy >= UPLOAD_BUSY_WAITS) throw error;
+          // A 503 with no reason or `contention` is refused before anything is
+          // staged as well: the host's upload buffers are all in use by other
+          // uploads, or its guest-agent reply pool refused the write before
+          // sending it. The platform says to do the same: pause, read status
+          // and resend from its offset.
+          if (!(error instanceof RateLimitError || uploadBusy(error)) || busy >= UPLOAD_BUSY_WAITS)
+            throw error;
           busy++;
           await sleep(
             Math.min(error.retryAfterMs ?? UPLOAD_BUSY_DEFAULT_MS, UPLOAD_BUSY_MAX_MS),
@@ -6059,9 +6102,10 @@ export class Computer {
           // nothing, so offset 0 is still where it starts.
           if (progress === undefined) continue;
           // The status read can itself be refused while the other upload's
-          // chunk is being written: a 429, or a 409 whose reason is
-          // `contention` (the computer's guest agent is busy). Wait those out
-          // from the same budget; any other status error ends the upload.
+          // chunk is being written: a 429, a 409 whose reason is `contention`
+          // (the computer's guest agent is busy), or the same busy 503 as a
+          // chunk. Wait those out from the same budget; any other status error
+          // ends the upload.
           for (;;) {
             try {
               progress = await this.fileUpload(path, uploadId, opts);
@@ -6069,12 +6113,13 @@ export class Computer {
             } catch (statusError) {
               const transient =
                 statusError instanceof RateLimitError ||
-                (statusError instanceof ConflictError && statusError.reason === 'contention');
+                (statusError instanceof ConflictError && statusError.reason === 'contention') ||
+                uploadBusy(statusError);
               if (!transient || busy >= UPLOAD_BUSY_WAITS) throw statusError;
               busy++;
               await sleep(
                 Math.min(
-                  (statusError as RateLimitError | ConflictError).retryAfterMs ??
+                  (statusError as RateLimitError | ConflictError | UnavailableError).retryAfterMs ??
                     UPLOAD_BUSY_DEFAULT_MS,
                   UPLOAD_BUSY_MAX_MS,
                 ),
@@ -6556,6 +6601,12 @@ export class Computer {
    * lifetime applies. Raw connections must renew explicitly.
    * Attach with the returned Bearer token, never the account API key.
    * Expiration closes attached sockets too.
+   *
+   * An {@link UnavailableError} (503) with {@link APIError.reason}
+   * `contention` and a `retryAfterMs` means the host's guest-agent reply pool
+   * was full: no connection was opened and no token issued, so
+   * {@link isTransient} answers true for it on this call. Wait the
+   * `retryAfterMs`, then send it again. The SDK does not resend it for you.
    */
   async createBrowserConnection(
     opts: CallOptions & { sessionPolicy?: BrowserSessionPolicy } = {},
@@ -6572,7 +6623,16 @@ export class Computer {
             leaseSeconds: wire.lease_seconds,
             maxDurationSeconds: wire.max_duration_seconds,
           };
-    const data = await this.#t.json('POST', path, { body: wire ?? {}, signal: opts.signal });
+    const { signal } = opts;
+    let data: unknown;
+    try {
+      data = await this.#t.json('POST', path, { body: wire ?? {}, signal });
+    } catch (err) {
+      // A 503 `contention` here opened no connection and issued no token, so
+      // sending it again is safe; see setClipboard() for the guard.
+      if (!(signal?.aborted && err === signal.reason)) markBusyResendable(err);
+      throw err;
+    }
     try {
       return BrowserConnection.fromApi(data, this.#t.baseUrl, path, sessionPolicy);
     } catch (error) {

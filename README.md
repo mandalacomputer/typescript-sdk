@@ -867,7 +867,10 @@ holding as much guest-agent output as it has room for, so the guest's answer
 could not be read. It clears in about a second. The text may already be on the
 clipboard, and sending the same text again is safe, so `isTransient()` answers
 `true` for it on `setClipboard()`: wait the `retryAfterMs` and send it again.
-The same 503 on other calls, such as a synchronous `exec`, stays final.
+It does the same for that 503 on `windowAction()` and
+`createBrowserConnection()`, which the host refused before sending anything to
+the guest (no action carried out, no connection opened). The same 503 on other
+calls, such as a synchronous `exec`, stays final.
 
 The two differ on one thing worth knowing: `setClipboard()` **resumes a
 suspended computer**, because putting text on a clipboard is the first half of
@@ -2707,6 +2710,11 @@ try {
 The token is omitted from object enumeration and JSON serialization, but the
 `token` getter still returns the secret.
 
+A 503 with `reason: "contention"` and a `retryAfterMs` means the host's
+guest-agent reply pool was full: no connection was opened and no token issued.
+`isTransient()` answers `true` for it; wait the `retryAfterMs` and call
+`createBrowserConnection()` again.
+
 
 ### Power
 
@@ -4286,6 +4294,23 @@ The listing carries it; a route that serves one computer does not, because such
 a response comes from the host and a computer that answered is live by
 construction. `deletedAt` and `lostAt` are RFC 3339 and set with the matching
 state.
+
+A `stopped` computer whose last run ended because it ran out of memory on its
+host carries `outOfMemoryStop`, `{ reason, at }`: `memory_limit` when the
+emulator running it used more of the host's memory than the computer is
+allowed, `host_memory` when the host as a whole ran out and this computer was
+the one stopped. Its disk is intact; whatever was only in its memory, such as
+unsaved work, is lost. It can be started again at once, and the field goes when
+it is. Not every host reports it, so `undefined` does not prove the stop was
+ordinary.
+
+```ts
+const c = await client.computers.get(id);
+if (c.status === 'stopped' && c.outOfMemoryStop) {
+  const { reason, at } = c.outOfMemoryStop;
+  console.log(`ran out of memory (${reason}) at ${at}`);
+}
+```
 
 `deleted` and `lost` are terminal, and no host holds one to list — so asking for
 them by name is the only way to see them at all:
@@ -6069,6 +6094,14 @@ const done = await computer.uploadFile('/tmp/dataset.bin', {
 }, { overwrite: false });
 await computer.cancelFileUpload(done.path, done.upload_id); // removes receipt, not destination
 ```
+
+Chunks refused before anything was staged are waited out: a 429 (another chunk
+for this computer, or this account's share of the host's upload buffers, is in
+flight), and a 503 with no reason or `reason: "contention"` (the host's upload
+buffers are all in use by other uploads, or its guest agent could not take the
+write just then). `uploadFile` sleeps for the Retry-After (five seconds when
+none is sent, at most 30), reads status and resumes from the reported offset;
+twelve refusals in a row with no chunk accepted end the upload with that error.
 
 `MandalaError.uploadId` identifies an interrupted transfer. Pass it as `uploadId` with the same source to resume from server status. `writeFileChunk`, `fileUpload`, and `cancelFileUpload` expose the underlying protocol; each chunk is at most 8 MiB. Staging and completion receipts consume guest disk until cancelled and do not expire automatically. Older hosts refuse the dedicated endpoint, with no destructive fallback. Ordinary `writeFile` is unchanged.
 
