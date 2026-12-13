@@ -9,6 +9,8 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-13
+
 ### Added
 
 - `Computer.outOfMemoryStop` (and the `OutOfMemory` type): on a `stopped`
@@ -2394,7 +2396,8 @@ No effect on the published surface, listed because it is most of the window.
 - Several parser fixes landed before that scanner was retired, each ported
   to and from the MCP server's byte-identical copy.
 
-[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.31.0...v0.32.0
