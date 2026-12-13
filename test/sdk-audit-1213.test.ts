@@ -191,6 +191,65 @@ describe('uploadFile and the 503s that staged nothing', () => {
     expect(calls).toEqual(['GET', 'PUT']);
   });
 
+  // A fresh upload: no uploadId is passed, so no chunk has been acknowledged
+  // when the first one is answered with the reasonless 503. That shape also
+  // answers a chunk whose reply was lost, so status decides where to go on.
+  const freshUpload = async (respond: Responder) => {
+    const { rec, client: c } = client((call) =>
+      call.path === '/computers/vm-1' ? json(COMPUTER) : respond(call),
+    );
+    const computer = await c.computers.get('vm-1');
+    rec.calls.length = 0;
+    const result = await computer
+      .uploadFile(path, { size: 3, read: async () => new Uint8Array(3) })
+      .catch((e: unknown) => e);
+    return {
+      result,
+      calls: rec.calls.map((call) => `${call.method} ${call.query.offset ?? ''}`.trim()),
+    };
+  };
+  const freshReceipt = (offset: number) => ({
+    ...receipt(offset, 3),
+    upload_id: expect.any(String),
+  });
+
+  it('reads status after a first chunk answered with a reasonless 503 and returns a completed upload', async () => {
+    const { result, calls } = await freshUpload((call) =>
+      call.method === 'GET'
+        ? json({ ...receipt(3, 3), upload_id: call.query.upload_id })
+        : buffersBusy(),
+    );
+    expect(result).toEqual(freshReceipt(3));
+    expect(calls).toEqual(['PUT 0', 'GET']);
+  });
+
+  it('starts over at offset 0 when status after that first-chunk 503 is a 404', async () => {
+    let refused = false;
+    const { result, calls } = await freshUpload((call) => {
+      if (call.method === 'GET') return answer(404, { error: 'upload not found' });
+      if (!refused) {
+        refused = true;
+        return buffersBusy();
+      }
+      return json({ ...receipt(3, 3), upload_id: call.query.upload_id });
+    });
+    expect(result).toEqual(freshReceipt(3));
+    expect(calls).toEqual(['PUT 0', 'GET', 'PUT 0']);
+  });
+
+  it('still resends a first chunk refused with a 429 without reading status', async () => {
+    let refused = false;
+    const { result, calls } = await freshUpload((call) => {
+      if (!refused) {
+        refused = true;
+        return answer(429, { error: 'busy' }, { 'retry-after': '0' });
+      }
+      return json({ ...receipt(3, 3), upload_id: call.query.upload_id });
+    });
+    expect(result).toEqual(freshReceipt(3));
+    expect(calls).toEqual(['PUT 0', 'PUT 0']);
+  });
+
   it('gives up after the shared budget of busy 503s', async () => {
     const { result, calls } = await upload((call) =>
       call.method === 'GET' ? json(receipt(0, 3)) : buffersBusy(),

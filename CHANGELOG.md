@@ -33,7 +33,10 @@ This is the summary you read to decide whether to upgrade.
   seconds when none is sent), reads status and resumes from the reported
   offset, from the same budget of twelve. Before, the upload ended with the
   503 partway through. A 503 with `reason: "draining"` or any other reason,
-  or one reporting a suspend, still ends it.
+  or one reporting a suspend, still ends it. A reasonless 503 can also mean
+  a chunk's reply was lost after it was written, so even on the first chunk
+  `uploadFile()` reads status rather than sending offset 0 again; a 404 there
+  means nothing was staged and it starts over at offset 0.
 
 ## [0.34.0] - 2026-12-12
 

@@ -6032,7 +6032,10 @@ export class Computer {
    * refused before anything was staged — the host's upload buffers were all in
    * use by other uploads, or its guest agent could not take the write just
    * then — and is waited out the same way (the Retry-After when one is sent,
-   * five seconds otherwise). A status read refused the same way (a 429, that
+   * five seconds otherwise). The same reasonless 503 also answers a chunk
+   * whose reply was lost, so the status read decides where to go on from; a
+   * 404 there before any chunk was acknowledged means nothing was staged and
+   * the upload starts at offset 0. A status read refused the same way (a 429, that
    * 503, or a {@link ConflictError} with reason `contention` while the other
    * upload's chunk is being written) is waited out too. Twelve such refusals
    * in a row, chunk or status, with no chunk accepted between them end the
@@ -6097,10 +6100,15 @@ export class Computer {
             Math.min(error.retryAfterMs ?? UPLOAD_BUSY_DEFAULT_MS, UPLOAD_BUSY_MAX_MS),
             opts.signal,
           );
-          // Before any chunk of this upload has been staged there is nothing
-          // to read (status is a 404 then), and the refused chunk staged
-          // nothing, so offset 0 is still where it starts.
-          if (progress === undefined) continue;
+          // Before any chunk of this upload has been acknowledged, a 429 is
+          // the one refusal known to have staged nothing, so offset 0 is still
+          // where it starts. A reasonless 503 is not: the same shape answers a
+          // request whose reply was lost, and that first chunk may have been
+          // staged or even completed the file, so read status as for any
+          // later chunk. A 404 status then means nothing was staged under
+          // this uploadId and the upload starts over at offset 0.
+          const unacknowledged = progress === undefined;
+          if (unacknowledged && error instanceof RateLimitError) continue;
           // The status read can itself be refused while the other upload's
           // chunk is being written: a 429, a 409 whose reason is `contention`
           // (the computer's guest agent is busy), or the same busy 503 as a
@@ -6111,6 +6119,10 @@ export class Computer {
               progress = await this.fileUpload(path, uploadId, opts);
               break;
             } catch (statusError) {
+              if (unacknowledged && statusError instanceof NotFoundError) {
+                progress = undefined;
+                break;
+              }
               const transient =
                 statusError instanceof RateLimitError ||
                 (statusError instanceof ConflictError && statusError.reason === 'contention') ||
@@ -6126,6 +6138,10 @@ export class Computer {
                 opts.signal,
               );
             }
+          }
+          if (progress === undefined) {
+            offset = 0;
+            continue;
           }
           if (progress.size !== source.size)
             throw new ValidationError(

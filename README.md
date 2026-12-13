@@ -6102,6 +6102,9 @@ buffers are all in use by other uploads, or its guest agent could not take the
 write just then). `uploadFile` sleeps for the Retry-After (five seconds when
 none is sent, at most 30), reads status and resumes from the reported offset;
 twelve refusals in a row with no chunk accepted end the upload with that error.
+A reasonless 503 can also answer a chunk whose reply was lost after it was
+written, so even after the first chunk `uploadFile` reads status before sending
+again (a 404 there means nothing was staged, and it starts at offset 0).
 
 `MandalaError.uploadId` identifies an interrupted transfer. Pass it as `uploadId` with the same source to resume from server status. `writeFileChunk`, `fileUpload`, and `cancelFileUpload` expose the underlying protocol; each chunk is at most 8 MiB. Staging and completion receipts consume guest disk until cancelled and do not expire automatically. Older hosts refuse the dedicated endpoint, with no destructive fallback. Ordinary `writeFile` is unchanged.
 
