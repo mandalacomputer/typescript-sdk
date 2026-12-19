@@ -48,6 +48,41 @@ This is the summary you read to decide whether to upgrade.
   `capture` or `captureSize` there.
 - `vnc.eventsUrl` is `''` on macOS computers as well as on Windows and for a
   viewer.
+- A credential-gateway secret's value may end in one line break (`\n` or
+  `\r\n`), which is allowed and never sent upstream; the docs used to say a
+  trailing newline was refused.
+- Audit-log gaps: the three reasons (`store-unavailable`, `row-limit-refused`,
+  `row-limit`) are described, including that a `store-unavailable` gap goes
+  away once its entries are written; `gaps` lists at most the 20 most
+  recently ended gaps (plus one for entries still waiting), so ask again with
+  a narrower window to find others.
+- Which operating systems a computer can run: macOS on request (pay as you go
+  after accepting Apple's licence), Windows only by a grant to the account,
+  never by a plan.
+- Public URLs: a private URL opens only for an account API key with no expiry
+  (a workspace-scoped or computer-limited key only on its own computers) or a
+  dashboard browser sign-in; a key that expires or a guest token gets 401, and
+  creating or changing a URL with a key that expires is a 403. On macOS,
+  listing reports `enabled: false` and creating or changing one is a
+  permanent 409 `unsupported_on_macos`. `public` is the default only on paid
+  plans.
+- Guest tokens: the full list of calls a guest token is refused, when a token
+  ends (including after 16 newer tokens on the same computer), and fetching a
+  new one with `Mandala-Metadata-Refresh: true` after a 401.
+- Secrets bound at create work on macOS too, where they arrive once the
+  desktop is up; a Windows computer is refused.
+- A memory snapshot of a computer that is not running is a `ConflictError`
+  (409, reason `unavailable`, final), not a 400.
+- `snapshots.restore()` on a macOS computer returns once the restored disk is
+  in place and its boot has started, not finished: poll the computer while it
+  reads `starting`. The wait itself is unchanged.
+- On a macOS computer, restoring, cloning or deleting a snapshot still being
+  captured is a retryable `ConflictError` (reason `contention`) rather than a
+  404, and deleting one being restored is too.
+- `builds.list()`: which unreachable hypervisors fail the listing, and why a
+  partial build listing still carries no marker rows.
+- A key minted by a key that expires gets that key's expiry when none is
+  given, and asking for a later expiry is a `PermissionDeniedError`.
 
 ## [0.35.0] - 2026-12-13
 

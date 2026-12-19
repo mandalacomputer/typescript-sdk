@@ -6286,8 +6286,9 @@ export class Computer {
    * EVERY REFUSAL IS STILL SYNCHRONOUS and still carries the status it always
    * did: 404 for no such computer, {@link ConflictError} for a capture already
    * running or a disk still being copied, a plan limit for an allowance that
-   * will not stretch, 400 for a memory snapshot of a computer that is not
-   * running. A 202 means the capture started.
+   * will not stretch, {@link ConflictError} (409, reason `unavailable`, which
+   * is final: start the computer first) for a memory snapshot of a computer
+   * that is not running. A 202 means the capture started.
    *
    * And a 503 (`UnavailableError`) while another manual capture on the account
    * is being admitted, or when admission could not be confirmed — in which case
@@ -6824,8 +6825,9 @@ export class Computer {
    * `https://<label>.<base_domain>`, on port 443 with no port in the address;
    * the base domain is {@link PublicUrlList.baseDomain} (`mandala.dev`, for
    * example), so read it rather than writing one in. Check {@link PublicUrlList.enabled}: `false`, with a
-   * `reason`, where public URLs are off here or the plan has none. The URLs are
-   * listed either way, so you can see and delete what you made.
+   * `reason`, where public URLs are off here, the plan has none, or the
+   * computer runs macOS, which does not support them. The URLs are listed
+   * either way, so you can see and delete what you made.
    */
   async publicUrls(opts: CallOptions = {}): Promise<PublicUrlList> {
     const path = P.publicUrls(this.id);
@@ -6837,11 +6839,18 @@ export class Computer {
   /**
    * Serve a port inside this computer on the internet.
    *
-   * The app must listen on `0.0.0.0:<port>`, not `127.0.0.1`. `public` (the
-   * default) is anyone with the link. `private` answers only a request carrying
-   * an API key of this account as `Authorization: Bearer`, and the key never
-   * reaches the app; neither does a Mandala key sent to a public URL. Without a
-   * `label` one is picked.
+   * The app must listen on `0.0.0.0:<port>`, not `127.0.0.1`. `public` is
+   * anyone with the link and is the default on paid plans. `private` is the
+   * default on trials, and a trial that asks for `public` gets a
+   * `PlanLimitError` (code `PUBLIC_ACCESS_REQUIRES_PLAN`). A private URL opens
+   * for a request carrying an API key of this account that has no expiry, as
+   * `Authorization: Bearer` (a workspace-confined key only on that workspace's
+   * computers, a key limited to computers only on those; a key that expires or
+   * a guest token gets a 401), or after browser sign-in through the
+   * dashboard's Open button; the key never reaches the app, and neither does a
+   * Mandala key sent to a public URL. Creating or changing a URL with a key
+   * that expires is a `PermissionDeniedError` (403), since the URL would
+   * outlive the key. Without a `label` one is picked.
    *
    * ```ts
    * const site = await computer.createPublicUrl({ port: 3000 });
@@ -6850,7 +6859,9 @@ export class Computer {
    *
    * The platform refuses a label that is taken, reserved, or reads as its own
    * or another company's address, a computer past its plan's limit, and too
-   * many made in a day; see the errors in the API reference.
+   * many made in a day; see the errors in the API reference. On a macOS
+   * computer, making a URL is a {@link ConflictError} (409, reason
+   * `unsupported_on_macos`) that never clears; listing and deleting still work.
    */
   async createPublicUrl(args: P.PublicUrlCreateArgs, opts: CallOptions = {}): Promise<PublicUrl> {
     const path = P.publicUrls(this.id);
@@ -6865,6 +6876,12 @@ export class Computer {
   /**
    * Point a public URL at another port, change who may open it, or both. The
    * label is the URL and does not change.
+   *
+   * A trial that asks for `public` gets a `PlanLimitError` (code
+   * `PUBLIC_ACCESS_REQUIRES_PLAN`), and changing a URL with a key that expires
+   * is a `PermissionDeniedError` (403). On a macOS computer, changing a URL is
+   * a {@link ConflictError} (409, reason `unsupported_on_macos`) that never
+   * clears; listing and deleting still work.
    */
   async updatePublicUrl(
     urlId: string,

@@ -189,9 +189,18 @@ the same three fields arrive on a plain `Error` named `SuppressedError` — so
 A 404 from the cleanup is not one of these: the block deleted the machine
 itself, and its own error stands alone.
 
-Every computer is a Linux desktop today. Windows guests are not offered on any
-plan; where this README mentions Windows it is describing behaviour the client
-already supports for when they are.
+Computers are Linux desktops unless you ask for another OS. macOS computers
+(`os: 'macos'`) are available on request: `account.capabilities.macos` says
+whether your account has them (see [Account quota](#account-quota)). They run
+only on pay as you go (and Internal), after an owner accepts Apple's macOS
+licence on the Billing page; otherwise starting, restoring or resuming one is
+refused with `MACOS_PLAN_REQUIRED` or `MACOS_LICENCE_REQUIRED` (see
+[Errors](#errors)). Some features are refused on macOS with
+`unsupported_on_macos`. No plan includes Windows: a Windows computer exists only
+where Windows has been granted to your account (`capabilities.windows`),
+currently through a licensed Windows template assigned to it, and such a
+computer cannot be cloned, resized or moved. Where this README describes
+Windows behaviour, it applies to those computers.
 
 ### Sizes
 
@@ -3181,11 +3190,14 @@ console.log(site.url); // https://brave-otter-3f2a.mandala.dev
 | | who may open it |
 |---|---|
 | `access: 'public'` | anyone with the link; default on paid plans |
-| `access: 'private'` | an appropriately scoped account API key as `Authorization: Bearer`, or browser sign-in through the dashboard's Open button; default on trials |
+| `access: 'private'` | an account API key with no expiry as `Authorization: Bearer` (a workspace-scoped key only on that workspace's computers, a computer-limited key only on those; a key that expires never opens one), or browser sign-in through the dashboard's Open button; default on trials |
 
 Trials cannot request public access (`402 PUBLIC_ACCESS_REQUIRES_PLAN`); use
 private access or choose a paid plan. A workspace-scoped API key must match the
-computer's workspace. The key never reaches the app.
+computer's workspace. Anything else, a guest token included, gets an empty 401.
+The key never reaches the app. Creating or changing a public URL with a key
+that expires is refused with a 403 (`PermissionDeniedError`), since the URL
+would outlive the key.
 
 Pass a `label` to choose the name (3 to 40 letters, digits and hyphens; the
 platform refuses names that are taken, reserved, or read as its own or another
@@ -3194,8 +3206,9 @@ another port or changes who may open it, and `deletePublicUrl(id)` removes it
 at once; the app keeps running. A deleted URL's label stays with the account:
 no other account can ever take it, and the account may use it again unless the
 platform has blocked it. `publicUrls()` lists them, with `enabled` and a
-`reason` where they cannot answer (the feature is off here, or the plan has
-none) and the plan's `limit` per computer. A URL whose `access` is neither
+`reason` where they cannot answer (the feature is off here, the plan has none,
+or the computer runs macOS, where creating or updating one is a permanent 409
+`unsupported_on_macos`) and the plan's `limit` per computer. A URL whose `access` is neither
 `public` nor `private` fails the listing with a `MandalaError` rather than
 being shown: who may open a URL is the one thing this client will not guess,
 so a newer platform's access mode needs a newer client.
@@ -3231,8 +3244,10 @@ methods allowed; the platform sends the secret's latest value upstream as
 `Authorization: Bearer <secret>` (or, with `authHeader: 'x-api-key'`, as
 `x-api-key: <secret>`), over verified TLS, and nothing of it is delivered to
 the computer. The secret's value must be printable ASCII with no spaces or line
-breaks, and a trailing newline counts: any other value is refused with a 400
-when the binding is created. A later replace with such a value is not refused,
+breaks, except one line break at the very end (`\n` or `\r\n`), which is
+allowed and not sent upstream, so a value stored with `--keep-newline` or
+pasted with a final newline works. Any other value is refused with a 400 when
+the binding is created. A later replace with such a value is not refused,
 and every call through the gateway then answers 503 until it is replaced again;
 the binding does not need remaking. Inside the computer, call the binding's `baseUrl` followed by the
 provider's path, with the placeholder as the API key, sent as
@@ -3307,13 +3322,43 @@ reaches only that computer, and acts with no more than the member role. Fetch a
 new one before it expires. A copy taken off the computer still works from
 anywhere until then, so treat it as a credential.
 
-A guest token cannot run a command (`exec`), send input (clicks, keys, typing),
-write a file or upload one to the computer, open or renew a browser connection,
-or change its SSH access: each of those answers 403 (`PermissionDeniedError`,
-with no `reason`). Use an API key for them. Besides expiring, and turning this
-setting off, a token ends early when an API key or connected app that could
-reach the computer is revoked or the key expires, and no new one is issued
-there for ten minutes after.
+If a call with the token fails with `AuthenticationError` (`reason`
+`'revoked'`, error `invalid or expired guest token`), the token is no longer
+live. Fetch it again with both `Mandala-Metadata: true` and
+`Mandala-Metadata-Refresh: true`. Without the second header, the computer may
+hand back the same dead token for a few minutes. A computer keeps at most 16
+unexpired tokens and drops the oldest when a new one is issued, so forcing
+refreshes can end a token another program on the computer still holds. Refresh
+only after a 401, not on every call.
+
+A guest token makes only the calls a key limited to computers may make on its
+one computer, plus listing computers (which shows only that computer) and
+`whoami`. Everything else is a 403 (`PermissionDeniedError`, with no `reason`).
+On its own computer it still cannot: delete it, update it (`c.update()`,
+rename, resize, proxies, end time), clone it, move it, or change its workspace;
+replace the secrets bound to it, or create or delete credential-gateway
+bindings; start hosted-agent runs, threads or schedules; change this setting.
+Like any key that expires, it cannot add SSH keys or create or change public
+URLs or webhooks. And it cannot run a command (`exec`), send input (clicks,
+keys, typing), write a file or upload one to the computer, open or renew a
+browser connection, or change its SSH access. Use an API key for all of these.
+It can still read which secrets and gateway bindings the computer has (not
+their values) and this setting.
+
+A token ends:
+
+- when it expires, after one hour;
+- when this setting is turned off;
+- when the computer is deleted, lost, or moved to another workspace or account;
+- when anyone on the account is removed, suspended, has their role changed, or
+  is held by the account's required two-factor authentication;
+- when a leaked credential is revoked with rotation;
+- when support access opens, or a control share of the computer is made;
+- when an API key or connected app that could reach the computer is revoked,
+  or the key expires;
+- when 16 newer tokens have been issued to the same computer.
+
+After several of these, no new token is issued there for ten minutes.
 
 Guest tokens are on by default. Anyone on the account can read the setting;
 only an owner can change it, and turning it off revokes every token the
@@ -3510,7 +3555,8 @@ happen between two polls, and nothing you can do with a snapshot is gated on it.
 
 Every refusal is still immediate and still the exception it always was: a
 `ConflictError` for a capture already running or a disk still being copied, a
-`PlanLimitError` for an allowance that will not stretch, a `MandalaError` for a
+`PlanLimitError` for an allowance that will not stretch, a `ConflictError` with
+reason `unavailable` (not worth retrying; start the computer first) for a
 memory snapshot of a computer that is not running.
 
 And an `UnavailableError` (503) while another manual capture on the account is
@@ -3580,7 +3626,7 @@ so it runs beside its source; if that fails it is left stopped, and starting it
 boots its disk fresh.
 
 ```ts
-await client.snapshots.restore(snap.id);            // back onto its source, waits
+await client.snapshots.restore(snap.id);            // back onto its source, waits (macOS: until its boot has started)
 await client.snapshots.delete(snap.id);             // waits for the row to go
 ```
 
@@ -3696,7 +3742,19 @@ as soon as the restore is accepted, and when it does, waits on the restore's
 operation: up to **45 minutes** by default, polling every 2s, with `timeoutMs`
 and `pollMs` to change both. A failed restore throws `OperationFailedError`
 (`restore_failed`, `lost`, ...). A platform that answers only once the restore
-has finished needs no wait, and the call returns at once. `{ wait: false }`
+has finished needs no wait, and the call returns at once.
+
+On a macOS computer the platform always answers that way, and it does so once
+the restored disk is in place and its boot has been started, not finished. The
+computer then reads `starting`, and the restore's operation already reads
+`succeeded`, so neither the return nor the operation proves the Mac is ready.
+Poll the computer (`client.computers.get`) while its status is `starting`,
+allowing about five minutes. `stopped`, `suspended` or `error` means the boot
+failed. A failed boot can also stay `running`, so check the computer works (for
+example a short `exec`) before relying on it, and never poll only until
+`running`.
+
+`{ wait: false }`
 returns as soon as the platform answers: the ack's `running` is `true` while
 the restore is still under way, and `operationId` is what to pass to
 `client.operations.wait()`. A second restore of the same computer while one is
@@ -3797,7 +3855,9 @@ inventory has numeric zeros. Missing or malformed required fields raise
 `MandalaError`; the SDK never turns them into an empty account. Unknown future
 fields remain available in `raw`.
 
-`capabilities.windows` says whether the plan permits Windows computers.
+`capabilities.windows` says whether this account may create Windows computers,
+which come only from an administrator's grant to the account, never from a
+plan.
 `capabilities.macos` says whether this account may create macOS computers
 (`os: 'macos'`), which are available on request rather than with a plan; it
 reads `false` against a platform that does not send it.
@@ -4032,6 +4092,10 @@ and `computerIds` are `null` on a key without them. A mint whose answer does
 not carry the expiry or computer limit asked for (a later expiry, a computer
 not asked for, or an answer that cannot be read, counts) is revoked at once and a `MandalaError` thrown; the key
 is never returned, and the CLI prints none.
+
+A key that expires mints only keys that expire no later than it does: one
+minted without an expiry gets the calling key's, and asking for a later one is
+a `PermissionDeniedError`.
 
 Nothing a key that expires opens outlives it. It cannot add SSH keys or create or
 change public URLs or webhooks (403), and it does not open a private public URL.
@@ -4270,8 +4334,10 @@ by rows that still exist, which is the part a caller has to act on. So branch on
 as a count of anything in particular.
 
 Builds are the third of these and the one where the status is always all you
-get. The platform keeps no record of which hypervisor ran which build, so a
-partial build listing appends nothing: the missing ones are simply not there,
+get. The platform tracks which hypervisors may hold your builds (that decides
+whether an unreachable one fails the listing at all: for an account created
+after 2026-11-12, one that never received a build of yours does not), but not
+which builds each one still holds, so a partial build listing appends nothing: the missing ones are simply not there,
 and `incomplete` is `0` rather than a count. Use `builds.listWithStatus()`
 rather than `builds.list()` whenever you pass `allowPartial`.
 
@@ -5389,7 +5455,9 @@ Snapshot create and delete wait for completion by default. Both accept
 `--timeout-ms`, `--poll-ms`, and `--no-wait`. With `--no-wait`, capture may return
 `state: "capturing"`; deletion reports `accepted: true, waited: false`. Acceptance
 is not proof of completion. `snapshots restore` restores the specified snapshot,
-waits for it to finish, and prints the `operation_id` it recorded; it takes
+waits for it to finish (on a macOS computer, only until its boot has started:
+poll the computer while it reads `starting`), and prints the `operation_id` it
+recorded; it takes
 `--timeout-ms`, `--poll-ms` and `--no-wait` too, and with `--no-wait` prints
 `running: true` for a restore still under way;
 `snapshots clone SNAPSHOT --name NAME` creates a new computer from one; add `--disk-only` to build

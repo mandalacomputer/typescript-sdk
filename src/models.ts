@@ -1901,7 +1901,10 @@ export type Snapshot = {
    * Where these bytes have got to, and what may be done with them.
    *
    * - `"capturing"` — still being taken, and NOT a snapshot yet: restore, clone
-   *   and delete all answer 404 on one, and one can appear anywhere in a
+   *   and delete all answer 404 on one (on a macOS computer they throw a
+   *   ConflictError instead, with `reason: "contention"`: code `capturing` for
+   *   a delete, `not_ready` for a restore or clone; it clears when the capture
+   *   lands, so it is safe to retry), and one can appear anywhere in a
    *   listing, so read `state` on every row. THE ID
    *   IS ALREADY THE SNAPSHOT'S OWN — allocated before the copy starts and kept
    *   when it lands — so this is the row to poll rather than a stand-in that
@@ -1934,7 +1937,10 @@ export type Snapshot = {
    *
    * What {@link Computer.snapshot} hands back under `wait: false`, and what a
    * listing shows for a capture somebody else started. Restore, clone and
-   * delete all answer 404 on one; {@link id} is nonetheless the id the snapshot
+   * delete all answer 404 on one (a macOS computer answers a retryable
+   * ConflictError with `reason: "contention"` instead, code `capturing` on a
+   * delete and `not_ready` on a restore or clone); {@link id} is nonetheless
+   * the id the snapshot
    * will keep, so it is what to poll on.
    */
   capturing: boolean;
@@ -2277,7 +2283,8 @@ const snapshotId = (d: Record<string, unknown>): string => {
  * deadline. Here the same reading is the unsafe one. A 202 whose `state` arrives
  * missing, empty, misspelled or under another key would then read as a finished
  * snapshot: {@link Computer.snapshot} would hand back the placeholder unwaited,
- * with `sizeBytes: 0` and an id that restore, clone and delete all 404 on, which
+ * with `sizeBytes: 0` and an id that restore, clone and delete all refuse (404,
+ * or a 409 with `reason: "contention"` on a macOS computer), which
  * is precisely the bug OPL-4568 exists to remove — reinstated silently, by drift
  * this SDK cannot see.
  *
@@ -3966,7 +3973,8 @@ export type PublicUrl = {
 export type PublicUrlList = {
   /**
    * Whether this computer's URLs can answer here: `false` where the feature is
-   * off or the account's plan has none, with {@link reason} saying which. The
+   * off, the account's plan has none, or the computer runs macOS (which does
+   * not support public URLs), with {@link reason} saying which. The
    * URLs are listed either way, so you can see and delete what you made.
    */
   enabled: boolean;
@@ -5874,6 +5882,10 @@ export function toLifecycleAck(d: unknown): LifecycleAck {
  * the restore still under way, or once it has finished (200). By default
  * `restore()` waits out the first case on the operation, so the ack it returns
  * has `running: false` and `operationId` names an operation that `succeeded`.
+ * On a macOS computer that is weaker: the platform answers 200 once the
+ * restored disk is in place and its boot has been started, not finished, so
+ * the computer may still read `starting` and its boot can still fail. See
+ * {@link Snapshots.restore}.
  */
 export type RestoreAck = LifecycleAck & {
   /**
@@ -5882,7 +5894,8 @@ export type RestoreAck = LifecycleAck & {
    * no operation to wait on. The restore's outcome is then the operation's —
    * pass `operationId` to `operations.wait()` — and it may still fail. With no
    * `operationId` there is nothing to wait on; read the computer instead.
-   * `false` means the restore is done.
+   * `false` means the restore is done (on a macOS computer: the disk was
+   * replaced and its boot started; the computer may still be `starting`).
    */
   running: boolean;
 };
@@ -6175,9 +6188,15 @@ export type AuditGap = {
   /** How many entries are missing, when known. */
   lost: number | null;
   /**
-   * `store-unavailable`: entries could not be written when they happened (they
-   * may still arrive). `row-limit`: the oldest were removed because the
-   * account passed its ceiling. An open set.
+   * `store-unavailable`: entries could not be written when they happened.
+   * Entries still waiting for a retry are written later with their original
+   * time, and the gap then goes away; a gap that stays means the entries were
+   * given up on and will never appear in the log or the export.
+   * `row-limit-refused`: the oldest refused entries were removed because the
+   * account passed its ceiling (refused entries are removed first).
+   * `row-limit`: the oldest other entries were removed because the account
+   * was still over its ceiling with no refused entry left to remove. An open
+   * set.
    */
   reason: string;
 };
@@ -6193,6 +6212,13 @@ export type AuditLogPage = {
    * absence: a quiet log is not a complete one while it is `false`.
    */
   complete: boolean;
+  /**
+   * Known gaps overlapping the window asked for, newest-ending first. At most
+   * the 20 most recently ended gaps, plus at most one gap for entries still
+   * waiting to be written. When 20 are listed there may be others: ask again
+   * with a narrower `from`/`to` and skip gaps already seen. Gaps can overlap,
+   * so even a narrower window cannot promise a complete list.
+   */
   gaps: AuditGap[];
   /** How long entries are kept, in days. */
   retentionDays: number;

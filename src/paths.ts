@@ -749,8 +749,13 @@ export type CreateArgs = {
   /**
    * Secrets from the account (`client.secrets`) to deliver into the desktop
    * session each time the computer starts: each as an environment variable
-   * (`env`) or as a file under `/run/mandala-secrets/user/files` (`file`).
-   * Linux only, and only on a template whose image can receive them. A create
+   * (`env`) or as a file (`file`). On Linux files go under
+   * `/run/mandala-secrets/user/files`. On macOS the values arrive once the
+   * desktop is up, as environment variables in every new zsh shell (Terminal
+   * and `exec`) and as files under `/var/run/mandala-secrets/files/`; a
+   * binding removed while the Mac runs is removed from it at once. Linux and
+   * macOS only (a Windows computer is refused with a 400 before anything is
+   * created), and only on a template whose image can receive them. A create
    * always binds each secret's latest revision, so a binding naming a
    * `revisionId` is refused here, as the platform refuses it; that field is
    * for a rebind with {@link Computer.setSecrets}.
@@ -4026,8 +4031,10 @@ export type CredentialGatewayBindingArgs = {
    * whose value is sent upstream, in the header {@link authHeader} names. It must
    * be in the computer's workspace or the account's own scope; the latest
    * revision is used on every request. Its value must be printable ASCII with
-   * no spaces or line breaks, and a trailing newline counts: any other value is
-   * refused with a 400 here, and one set later makes every call answer 503.
+   * no spaces or line breaks, except one line break at the very end (`\n` or
+   * `\r\n`), which is allowed and not sent. Any other value is refused with a
+   * 400 here, and one set later makes every call answer 503 until the secret
+   * is replaced with a valid value.
    */
   secretId: string;
   /**
@@ -4357,13 +4364,18 @@ export type ApiKeyCreateArgs = {
   /**
    * When the new key stops working: an RFC 3339 time or a `Date` in the
    * future, at most 366 days ahead. After it, every request with the key is
-   * a `401` (`API key expired`). Omitted, the key does not expire. Give this
-   * or {@link expiresInHours}, not both.
+   * a `401` (`API key expired`). Omitted, the key does not expire, unless the
+   * calling key itself expires: then the new key expires when the calling key
+   * does (read `expiresAt` on the answer). A key that expires may not mint one
+   * that expires later than it does; asking for that is a
+   * `PermissionDeniedError` (403) and nothing is minted. Give this or
+   * {@link expiresInHours}, not both.
    */
   expiresAt?: string | Date;
   /**
    * {@link expiresAt} as a number of hours from now: above 0 and at most
-   * 8784 (366 days), fractions allowed.
+   * 8784 (366 days), fractions allowed. The same limit applies: no later than
+   * the calling key's own expiry, when it has one.
    */
   expiresInHours?: number;
   /**

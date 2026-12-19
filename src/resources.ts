@@ -1141,7 +1141,10 @@ export class Snapshots {
    *
    * CAPTURES IN FLIGHT ARE LISTED TOO, and they are not snapshots yet: a row in
    * state `capturing` is a placeholder that restore, clone and delete all answer
-   * 404 on. Its id is nonetheless the id the snapshot will keep, which is what
+   * 404 on (on a macOS computer, a {@link ConflictError} with
+   * `reason: "contention"` instead, code `capturing` for a delete and
+   * `not_ready` for a restore or clone, which clears when the capture lands).
+   * Its id is nonetheless the id the snapshot will keep, which is what
    * makes this listing the thing to poll after {@link Computer.snapshot} — see
    * {@link Snapshot.capturing}. Read `state` on every row rather than on the
    * newest one: this is one answer per host concatenated in a fixed host order,
@@ -1222,7 +1225,8 @@ export class Snapshots {
 
   /**
    * Roll a computer back to a snapshot, replacing its current disk, and wait
-   * for the restore to finish.
+   * for the restore to finish (on a macOS computer, only until its boot has
+   * started: see below).
    *
    * Refused on an orphaned snapshot — {@link clone} is what works there, because
    * a restore puts the disk back on a source that no longer exists.
@@ -1237,6 +1241,16 @@ export class Snapshots {
    * platform's sentence). When the platform answers 200 the restore has already
    * finished, and this returns at once: that is what a platform that cannot
    * answer early, or that predates the preference, always does.
+   *
+   * Except on a macOS computer: there the platform always answers 200, and it
+   * does so once the restored disk is in place and its boot has been started,
+   * not finished. The computer then reads `starting`, and the restore's
+   * operation already reads `succeeded`, so neither this return nor the
+   * operation proves the Mac is ready. Poll the computer (`computers.get`)
+   * while its status is `starting`, allowing about five minutes. `stopped`,
+   * `suspended` or `error` means the boot failed. A failed boot can also stay
+   * `running`, so check the computer works (for example a short exec) before
+   * relying on it, and never poll only until `running`.
    *
    * Every refusal still arrives on the request, with the status it always had.
    * A second restore of the same computer while one is running is
@@ -1407,7 +1421,10 @@ export class Snapshots {
    * EVERY REFUSAL IS STILL SYNCHRONOUS and still carries the status it always
    * did: 404 for no such snapshot, {@link ConflictError} for a capture reading
    * through it, for a clone or a migration holding it, and for a deletion of
-   * this id that is already running. A 202 means the deletion started.
+   * this id that is already running. A 202 means the deletion started. On a
+   * macOS computer, deleting a snapshot still being taken (code `capturing`)
+   * or being restored onto its computer (code `in_use`) is a `ConflictError`
+   * with `reason: "contention"`, which ends by itself.
    *
    * A SECOND `delete()` IS NOT FATAL, which is what makes a retry safe. While
    * the first is working it is refused with `ConflictError`; against a row whose
@@ -1938,8 +1955,12 @@ export class Builds {
    *
    * A build lives on the hypervisor that ran it, so this is a fan-out — and
    * like every other fan-out on this surface it FAILS CLOSED. A response
-   * carrying `X-GC-Incomplete` becomes a 503, so a hypervisor being away
-   * arrives as an {@link UnavailableError} rather than as a short list.
+   * carrying `X-GC-Incomplete` becomes a 503, so a hypervisor that may hold
+   * one of your builds and cannot be reached (or one that answers with rows
+   * that cannot be read) arrives as an {@link UnavailableError} rather than as
+   * a short list. For an account created after 2026-11-12, an unreachable
+   * hypervisor that was never sent one of your builds does not fail the
+   * listing. For an older account, any unreachable hypervisor does.
    *
    * `allowPartial` is the way through, exactly as on {@link Computers.list}.
    * The platform honoured it here all along and did not DOCUMENT it until
@@ -1948,10 +1969,12 @@ export class Builds {
    * build listing being strictly less available than a computer listing: one
    * host down and this threw with no remedy.
    *
-   * A partial build listing carries no marker of its own. Nothing on the
-   * platform records which hypervisor ran which build, so the missing ones are
-   * simply absent — {@link listWithStatus} is the only thing that can tell you
-   * the answer was short, and its count is always `0` for the same reason.
+   * A partial build listing carries no marker of its own. The platform tracks
+   * which hypervisors may hold your builds, which decides whether an
+   * unreachable one fails the listing, but not which builds each one still
+   * holds. So the missing ones are simply absent: {@link listWithStatus} is the
+   * only thing that can tell you the answer was short, and its count is always
+   * `0` for the same reason.
    *
    * Computers and snapshots do append a row per one they could not reach — a
    * snapshot's is the `{ id, unreachable: true }` stub and nothing more, while
