@@ -83,6 +83,34 @@ This is the summary you read to decide whether to upgrade.
   partial build listing still carries no marker rows.
 - A key minted by a key that expires gets that key's expiry when none is
   given, and asking for a later expiry is a `PermissionDeniedError`.
+- `exec()` `env` on Windows is added to the guest agent's own environment
+  (`PATH` and `SystemRoot` stay; a same-named variable is replaced whatever its
+  case), and any `env` makes a Windows command several seconds slower; the docs
+  used to say it replaced the whole environment.
+- Desktop credentials (`vnc`) do not end only on a restart: they are reissued
+  on a move to another workspace, and on every computer of the account when
+  someone is removed, lowered to viewer, suspended or loses a seat, or a
+  credential is revoked as leaked. Read the computer again rather than cache
+  them.
+- Every `builds` method, reads included, and `templates.get()` need the member
+  role or higher; a viewer gets a `PermissionDeniedError`.
+- `usage.read()` with no arguments measures the current billing period so far,
+  capped at its most recent 62 days.
+- `createCredentialGatewayBinding()` can be refused with a transient
+  `ConflictError` (reason `contention`) while the computer's owner, workspace
+  or host is changing or it is not running; send it again shortly.
+- `sshKeys.remove()` (and `add()`) with an API key confined to a workspace is
+  always a `PermissionDeniedError`.
+- A funded agent run's refusals before it starts are four different errors
+  (400, 403, 503 and `InsufficientCreditsError`), and a funded run's or a
+  schedule's prompt is capped at 64,000 characters once trimmed.
+- Activities include one summary row per managed-agent run (route and action
+  `agent`).
+- `GatewayTimeoutError` (504) can be the platform's own deadline, where the
+  action may already have happened, as well as a proxy's; `TooLargeError`
+  (413) is any size limit, not only a file transfer; `PermissionDeniedError`
+  (403) lists its causes beyond a role too low; the CLI's JSON error codes for
+  a 402 include `insufficient_balance` and `insufficient_credits`.
 
 ## [0.35.0] - 2026-12-13
 

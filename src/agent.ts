@@ -198,7 +198,12 @@ export type AgentEvent =
 export type AgentArgs = {
   /** Inferred from model when omitted; OpenAI defaults to gpt-6.1-sol. */
   provider?: 'anthropic' | 'openai';
-  /** The task, in plain language. */
+  /**
+   * The task, in plain language. On a funded run (no {@link modelKey}) it can
+   * be at most 64,000 characters once leading and trailing whitespace is
+   * trimmed; a longer one is refused with a 400. A run on your own key has no
+   * such cap.
+   */
   prompt: string;
   /**
    * Your Anthropic or OpenAI API key, sent as `X-Model-Key`. The platform does
@@ -207,10 +212,17 @@ export type AgentArgs = {
    * **Leave it out and the run spends the account's Mandala AI credits.** A
    * funded run is Anthropic only, uses the platform's system prompt (so
    * `system` is refused), and allows `claude-sonnet-5-5` (its default) or
-   * `claude-opus-5-5`. It needs a plan, a supported billing country, and
-   * at least $0.02 of credits for its first model call; short of that it is
-   * refused before it starts with `InsufficientCreditsError`. Running
-   * out part-way ends the run with `stop: 'credits_exhausted'`.
+   * `claude-opus-5-5`, and its `prompt` is capped at 64,000 characters. It
+   * needs an account that can use AI credits, a supported billing country,
+   * and at least $0.02 of credits for its first model call. Each shortfall is
+   * refused before the run starts, with a different error: an account that
+   * cannot use AI credits is a 400 `APIError`; a missing or unsupported
+   * billing country (or a trial started from an unsupported region) is a 403
+   * `PermissionDeniedError`; a billing country that could not be checked
+   * right now is a 503 `UnavailableError`, which is worth retrying; and only
+   * credits too low for the first call are `InsufficientCreditsError`, whose
+   * `topUpUrl` is where to add more. Running out part-way ends the run with
+   * `stop: 'credits_exhausted'`.
    *
    * Only `undefined` means "use credits". An empty or blank string is refused
    * before the call, so a key read from an environment variable that is set but

@@ -468,7 +468,17 @@ const stamp = (v: unknown): string | undefined => {
  *
  * Both are scoped to a single computer, and neither is the account API key —
  * which is every computer on the account, forever, and must never reach a
- * browser. Both end when the computer restarts.
+ * browser. Neither expires on a timer, but both are reissued. On this computer,
+ * a restart or a move to another workspace reissues both (a stop and a start
+ * do not). On every computer of the account, both are reissued when anyone is
+ * removed from the account, someone is lowered to viewer, the account or
+ * someone on it is suspended, or a credential is revoked as leaked. Losing
+ * seats reissues both when a member or owner loses a seat, and only
+ * `viewToken` when only viewers do. After a reissue the old credential is
+ * refused for new connections, and open desktop, terminal and event sockets
+ * of the computer are closed. So an embed can stop working with no restart:
+ * do not cache these values. Read the computer again (`refresh()`, or
+ * `computers.get`) for fresh ones.
  */
 export type VncConnect = {
   /**
@@ -1516,7 +1526,9 @@ export type UsageReport = {
   /**
    * The period this ACCOUNT is billed on — not necessarily the window that was
    * measured. {@link UsageReport.from} and {@link UsageReport.to} are that, and
-   * they differ whenever a window was named.
+   * they differ whenever a window was named, and also on a billing period
+   * longer than 62 days, which the default window measures over only its most
+   * recent 62 days.
    */
   period: UsagePeriod;
   from: string;
@@ -4987,9 +4999,9 @@ export type Activity = {
   workspaceId: string | null;
   /** `api`, `session-api` or `managed-agent`. */
   channel: string;
-  /** `input`, `exec`, `window` or `clipboard`. */
+  /** `input`, `exec`, `window`, `clipboard` or `agent` (a managed-agent run's summary row). Open set. */
   route: string;
-  /** What was asked for — `click`, `type`, `exec`, `background-exec` and so on. */
+  /** What was asked for — `click`, `type`, `exec`, `background-exec`, `agent` and so on. */
   action: string;
   /** `pending`, `acknowledged`, `exited`, `accepted`, `refused` or `unknown`. */
   state: string;

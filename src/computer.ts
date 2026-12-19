@@ -5061,10 +5061,16 @@ export class Computer {
    * a token — the alternative is interpolating it into `command`, where the
    * guest's shell history and process list can both read it. On Linux it goes
    * on top of the guest's profile rather than replacing it: the command runs
-   * through `bash -lc`, so `PATH` and the rest survive. On **Windows it
-   * replaces** — `cmd.exe /c` sources no profile, so the command sees these
-   * variables and nothing else, `PATH` and `SystemRoot` included. Pass what
-   * that command needs, or set it inside `command`.
+   * through `bash -lc`, so `PATH` and the rest survive. On Windows the
+   * variables are added to the guest agent's own environment, so `PATH`,
+   * `SystemRoot` and the rest are still there. A name that matches an existing
+   * variable replaces it whatever its case (`Path` replaces `PATH`). Passing
+   * any `env` sends a Windows command through Windows PowerShell, which adds
+   * several seconds, typically 4 to 10, compared with a command that has no
+   * `env`. The values never travel on a command line, but a command that
+   * expands one into another program's arguments (`%TOKEN%`) puts it on that
+   * program's command line, so prefer a program that reads a secret from its
+   * environment.
    *
    * On Linux and Windows computers `command` is at most 65536 bytes (64 KiB),
    * the same for {@link execBackground}; a longer one is a `ValidationError`
@@ -6957,8 +6963,13 @@ export class Computer {
    * do not inherit bindings, and moving the computer to another workspace or
    * owner removes them. The platform refuses an account without an active
    * paid plan or trial (`403`), a host whose gateway is not ready (`503`),
-   * a secret outside the computer's scope (`400`), a ninth binding (`409`) and
-   * `x-api-key` on a host that cannot send it yet (`409`).
+   * a secret outside the computer's scope (`400`), and three
+   * {@link ConflictError}s (`409`): a ninth binding (no `reason`; delete one
+   * first), `x-api-key` on a host that cannot send it yet
+   * (`reason: 'unsupported'`), and a computer whose owner, workspace or host is
+   * changing or that is not running (`reason: 'contention'`, which clears by
+   * itself: nothing was made, so send the same call again shortly;
+   * `isTransient()` answers true for it).
    * Use a narrowly scoped provider key: guest code can make any call the
    * binding allows.
    */
@@ -7049,7 +7060,8 @@ export class Computer {
 
   /**
    * One page of the requests sent through this computer's API — input, exec,
-   * window and clipboard calls — as safe metadata, newest first. No command,
+   * window and clipboard calls, plus one summary row per managed-agent run — as
+   * safe metadata, newest first. No command,
    * output or typed text is kept. Reads work while the computer is stopped or
    * suspended and never wake it.
    *

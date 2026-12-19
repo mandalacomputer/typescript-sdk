@@ -176,7 +176,7 @@ export const COMMANDS: readonly Command[] = [
   command('account', 'Read instantaneous account-wide quota and advisory headroom'),
   command(
     'usage',
-    'Read historical metered usage (default: current billing period)',
+    'Read historical metered usage (default: current billing period so far, at most its last 62 days)',
     [],
     [
       flag('from', 'Window start: RFC 3339 timestamp with a time zone'),

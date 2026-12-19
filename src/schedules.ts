@@ -99,7 +99,11 @@ export type AgentScheduleArgs = {
   cron: string;
   /** An IANA time zone name, such as `Europe/London`. The platform's default is UTC. */
   timezone?: string;
-  /** What each run is asked to do. */
+  /**
+   * What each run is asked to do. At most 64,000 characters once leading and
+   * trailing whitespace is trimmed (a schedule always runs on credits); a
+   * longer one is refused with a 400, on update as on create.
+   */
   prompt: string;
   /** The model each run uses: `claude-sonnet-5-5` or `claude-opus-5-5`. */
   model?: string;
