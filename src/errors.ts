@@ -804,7 +804,7 @@ function relayedFromModel(err: APIError): boolean {
  * only a non-empty list counts — a count under `steps` is not a record of
  * actions. Identical to `_reports_steps` in mandala-computer-python.
  */
-function reportsSteps(body: unknown): boolean {
+export function reportsSteps(body: unknown): boolean {
   const record = errorRecord(body);
   return ['steps', 'steps_taken'].some((name) => {
     const value = record?.[name];
@@ -1853,6 +1853,8 @@ export function errorForEventStatus(
    * events — where nothing the caller asked for has half-happened, so the word
    * is the same advice it would be on a response: `revoked` there says the
    * caller's authority ended, exactly as it would have refusing the request.
+   * Also for `agent()`'s error frame before the run took any step: nothing
+   * has half-happened there either.
    */
   { keepReason = false }: { keepReason?: boolean } = {},
 ): APIError {
@@ -1969,11 +1971,15 @@ function withoutRefusalReason(body: unknown): unknown {
  * and the browser connection were not sent to the guest at all). The same 503
  * on any other change keeps the 503 rule below.
  * A 403 there without `reason: "revoked"` may likewise be the model key's own
- * `permission_error`. A 403 that arrives as the run's `error` event — a
- * refusal after the run started — reaches `agent()`'s thrown error without
- * that word (see {@link withoutRefusalReason}); `agentStream()`'s `error` event
- * keeps it as `raw.reason`. A 403 answered before the stream opens is the HTTP
- * response itself and keeps {@link APIError.reason} on both `agent()` and
+ * `permission_error`. A 403 that arrives as the run's `error` event after
+ * the run has acted (a step event arrived, or the frame lists steps) reaches
+ * `agent()`'s thrown error without that word (see
+ * {@link withoutRefusalReason}); `agentStream()`'s `error` event keeps it as
+ * `raw.reason`. A refusal on that event before the first step keeps its
+ * `reason`: the run never started. There `contention` means another run is
+ * driving the computer or its disk is still being made, and this function
+ * answers true: the same call is safe once that ends. A 403 answered before
+ * the stream opens is the HTTP response itself and keeps {@link APIError.reason} on both `agent()` and
  * `agentStream()` (which throws it rather than yielding an `error` event), as
  * `agentOnce()`'s HTTP error always does.
  *

@@ -2400,6 +2400,31 @@ describe('a refusal on the upgrade', () => {
     expect(isSettled(err)).toBe(true);
   });
 
+  it('ends at once on a macOS computer, which has no event stream', async () => {
+    // A macOS computer's connect surface carries no events_url. The sentence
+    // must name macOS, not an outdated host or a watch-only credential, and no
+    // socket may be opened.
+    const { computer: c } = await computer(() =>
+      json({ ...COMPUTER, os: 'macos', vnc: { ...COMPUTER.vnc, events_url: undefined } }),
+    );
+    let opened = 0;
+    const webSocket = socketFactory(() => {
+      opened++;
+    });
+    const err = await collect(c.events({ webSocket })).catch((e) => e);
+    expect(err).toBeInstanceOf(MandalaError);
+    expect(String(err)).toContain('macOS');
+    expect(String(err)).not.toContain('watch-only');
+    expect(String(err)).not.toContain('predate');
+    expect(isSettled(err)).toBe(true);
+    const waited = await c.waitFor('process.exited', { webSocket }).catch((e) => e);
+    expect(waited).toBeInstanceOf(MandalaError);
+    expect(String(waited)).toContain('macOS');
+    expect(String(waited)).not.toContain('watch-only');
+    expect(isSettled(waited)).toBe(true);
+    expect(opened).toBe(0);
+  });
+
   it('treats a missing connect surface as the unreachable host it is', async () => {
     // The platform omits `vnc` entirely when it could not reach the host
     // holding this computer. That clears; it is not a decision about the

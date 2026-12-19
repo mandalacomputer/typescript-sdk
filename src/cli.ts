@@ -542,7 +542,23 @@ export async function finishInteraction(
 
 // --- terminal --------------------------------------------------------------
 
+/**
+ * The session names the terminal accepts. Any other name is refused on the
+ * upgrade before a socket opens, and Node's WebSocket cannot show that status,
+ * so the name is checked here, before anything is sent.
+ */
+const TERMINAL_SESSION_NAME = /^[A-Za-z0-9._-]{1,32}$/;
+
 async function cmdTerminal(target: string, session: string, io: CliIO): Promise<number> {
+  if (!TERMINAL_SESSION_NAME.test(session)) {
+    // A usage error (exit 2): retrying the same name never helps.
+    throw new CliError(
+      'invalid_arguments',
+      `--session must be 1-32 characters of letters, digits, '.', '_' or '-' (got ${JSON.stringify(session)})`,
+      undefined,
+      2,
+    );
+  }
   const c = await (await resolveComputer(io.createClient(), target)).refresh();
   const vnc = c.vnc;
   if (!vnc?.terminalUrl) {

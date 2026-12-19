@@ -318,6 +318,81 @@ describe('chunks refused while another is in flight', () => {
     expect(rec.calls.map((c) => c.method)).toEqual(['GET', 'PUT', 'GET']);
   });
 
+  const suspended = (reason: string | null = 'contention') =>
+    json(
+      {
+        error: 'The computer was suspended before this chunk could begin.',
+        resume_required: true,
+        ...(reason ? { reason } : {}),
+      },
+      { status: 409, headers: { 'content-type': 'application/json', 'Retry-After': '0' } },
+    );
+
+  it('resumes a first chunk refused because the computer was suspended, from offset 0', async () => {
+    let refused = false;
+    const { computer, rec } = await setup((call) => {
+      if (call.method === 'PUT' && !refused) {
+        refused = true;
+        return suspended();
+      }
+      if (call.method === 'GET') return json({ error: 'no such upload' }, { status: 404 });
+      return json({ ...receipt(3, 3), upload_id: call.query.upload_id });
+    });
+    const result = await computer.uploadFile(path, {
+      size: 3,
+      read: async () => new Uint8Array(3),
+    });
+    expect(result.complete).toBe(true);
+    // The 409 goes through a status read (which resumes the computer); a 404
+    // there before any chunk was acknowledged starts again at 0.
+    expect(rec.calls.map((c) => [c.method, c.query.offset])).toEqual([
+      ['PUT', '0'],
+      ['GET', undefined],
+      ['PUT', '0'],
+    ]);
+  });
+
+  it('resumes from the reported offset when a later chunk meets a suspended computer', async () => {
+    const size = 6 * 1024 * 1024;
+    const chunk = 4 * 1024 * 1024;
+    let staged = 0;
+    let refused = false;
+    const { computer, rec } = await setup((call) => {
+      if (call.method === 'GET') return json(receipt(staged, size));
+      if (Number(call.query.offset) === chunk && !refused) {
+        refused = true;
+        return suspended();
+      }
+      staged = Number(call.query.offset) + call.raw!.length;
+      return json(receipt(staged, size));
+    });
+    const result = await computer.uploadFile(
+      path,
+      { size, read: async (_, length) => new Uint8Array(length) },
+      { uploadId },
+    );
+    expect(result.complete).toBe(true);
+    expect(rec.calls.map((c) => [c.method, c.query.offset])).toEqual([
+      ['GET', undefined],
+      ['PUT', '0'],
+      ['PUT', String(chunk)],
+      ['GET', undefined],
+      ['PUT', String(chunk)],
+    ]);
+  });
+
+  it('still ends at once on a reasonless 409 to a chunk', async () => {
+    const { computer, rec } = await setup((call) =>
+      call.method === 'GET' ? json(receipt(0, 3, false)) : suspended(null),
+    );
+    const error = await computer
+      .uploadFile(path, { size: 3, read: async () => new Uint8Array(3) }, { uploadId })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ConflictError);
+    expect(error).toMatchObject({ uploadId });
+    expect(rec.calls.map((c) => c.method)).toEqual(['GET', 'PUT']);
+  });
+
   it('does not wait out a 429 on a single writeFileChunk', async () => {
     const { computer, rec } = await setup(() => busy());
     await expect(
