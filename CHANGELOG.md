@@ -9,6 +9,46 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `mandala webhooks deliveries ID` takes `--state` (`pending`, `in_flight`,
+  `delivered`, `exhausted` or `dropped`), `--limit` (1 to 100) and `--before
+  DELIVERY_ID` (the last id of the previous page), as the library method
+  already did. With none of them it still prints the newest 100, newest first.
+
+### Fixed
+
+- `events()` and `waitFor()` on a macOS computer end at once with a settled
+  error saying the computer runs macOS and has no event stream, instead of
+  suggesting an outdated host or a watch-only credential.
+- `uploadFile()` now resumes when a chunk is refused because the computer was
+  suspended as it arrived (409, reason `contention`), instead of ending the
+  upload: it waits, reads the upload's status (which resumes the computer) and
+  goes on from the offset it reports, within the same budget of refusals in a
+  row. A 409 with no reason or another reason still ends the upload, and
+  `writeFileChunk()` still never retries.
+- `agent()` keeps the `reason` of a refusal that arrives as the run's `error`
+  event before the run took any step (the frame lists no steps). A refusal
+  because another run is driving the computer, or its disk is still being
+  made, is now a `ConflictError` with `reason: "contention"` that `isTransient()`
+  answers true for, as `agentOnce()` and `startAgentRun()` already gave. Once
+  a step has arrived, or the frame lists steps, the reason is withheld as
+  before.
+- `mandala terminal --session NAME` checks the name before connecting: a name
+  that is not 1-32 characters of letters, digits, `.`, `_` or `-` is a usage
+  error (exit 2). The server refuses such a name on the upgrade, where the
+  status cannot be shown, and the CLI used to report it as a computer that
+  needed a stop and start.
+
+### Documentation
+
+- A macOS computer's screenshot ignores `width`, `scale`, `region`, `format`,
+  `quality` and `capture` and always returns the whole screen as a PNG, so its
+  pixels are screen coordinates and `screenshotWithInfo()` never carries
+  `capture` or `captureSize` there.
+- `vnc.eventsUrl` is `''` on macOS computers as well as on Windows and for a
+  viewer.
+
 ## [0.35.0] - 2026-12-13
 
 ### Added

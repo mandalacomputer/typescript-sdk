@@ -2665,6 +2665,42 @@ describe('webhooks', () => {
     expect(result.out).not.toContain(WEBHOOK_CREATED.secret);
     expect(result.frames[0].data.secret).toBeUndefined();
   });
+
+  it('pages and filters deliveries with --state, --limit and --before', async () => {
+    const h = harness();
+    const result = await h.run([
+      'webhooks',
+      'deliveries',
+      'whk-1',
+      '--state',
+      'exhausted',
+      '--limit',
+      '50',
+      '--before',
+      'whd-x',
+    ]);
+    expect(result.code).toBe(0);
+    expect(h.rec.routes()).toEqual([['GET', 'webhooks/whk-1/deliveries']]);
+    expect(h.rec.last().query).toEqual({ state: 'exhausted', limit: '50', before: 'whd-x' });
+  });
+
+  it('sends no paging query when no delivery flags are given', async () => {
+    const h = harness();
+    await h.run(['webhooks', 'deliveries', 'whk-1']);
+    expect(h.rec.last().query).toEqual({});
+  });
+
+  it.each([
+    ['--state', 'lost'],
+    ['--limit', '0'],
+    ['--limit', '101'],
+    ['--limit', '2.5'],
+  ])('refuses deliveries %s %s before sending anything', async (flagName, value) => {
+    const h = harness();
+    const result = await h.run(['webhooks', 'deliveries', 'whk-1', flagName, value]);
+    expect(result.code).not.toBe(0);
+    expect(h.rec.routes()).toEqual([]);
+  });
 });
 
 describe('agent streams and cancellation', () => {

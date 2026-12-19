@@ -716,7 +716,18 @@ export const COMMANDS: readonly Command[] = [
   command('webhooks delete', 'Delete a subscription and its delivery records', ['id']),
   command('webhooks rotate', 'Rotate the secret; prints the new secret once', ['id']),
   command('webhooks test', 'Queue a test delivery; inspect deliveries for its outcome', ['id']),
-  command('webhooks deliveries', 'List delivery attempts', ['id']),
+  command(
+    'webhooks deliveries',
+    'One page of deliveries, newest first (the newest hundred by default)',
+    ['id'],
+    [
+      flag('state', 'Only deliveries in this state', {
+        choices: ['pending', 'in_flight', 'delivered', 'exhausted', 'dropped'],
+      }),
+      num('limit', 'How many, 1 to 100 (default 100)'),
+      flag('before', 'The page before this delivery id: the last one of the previous page'),
+    ],
+  ),
   command(
     'secrets list',
     'List stored secrets by name, id and revision (never values)',
@@ -1092,7 +1103,13 @@ export const COMMANDS: readonly Command[] = [
     'terminal',
     'Interactive shell; --json fails before connecting',
     ['computer'],
-    [flag('session', 'Terminal session name (default main)', { alias: 's' })],
+    [
+      flag(
+        'session',
+        "Terminal session name, 1-32 characters of letters, digits, '.', '_' or '-' (default main)",
+        { alias: 's' },
+      ),
+    ],
     'unsupported',
   ),
   command(

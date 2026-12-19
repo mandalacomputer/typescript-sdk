@@ -638,6 +638,15 @@ const now = await c.screenshot(undefined, { fresh: true });
 const liveThumb = await c.screenshot(320, { fresh: true });   // both, and honoured
 ```
 
+**On a macOS computer none of the shaping below applies.** A Mac answers every
+screenshot with a PNG of the whole screen at its own size: `width`, `scale`,
+`region`, `format` and `quality` are ignored rather than refused, and `capture`
+is not checked, so a Mac never refuses with `stale_capture`. Because the picture
+is never cropped or scaled, its pixels are screen coordinates: do not divide by
+a requested scale or add a requested region offset. Check `c.os === 'macos'`, or
+read `screenshotWithInfo(...).contentType` and the image's real size, before
+applying any crop or scale arithmetic.
+
 **Pass `fresh` whenever the image is feeding a decision.** A bare screenshot may
 be served from a cache up to 1.5 seconds old — which is what makes ten watchers
 of one desktop cost a single screendump, and what makes a drive loop read the
@@ -662,7 +671,7 @@ rather than treat the 409 as the computer having vanished.
 
 A full-resolution PNG is the most expensive frame to hand a model. `region`,
 `scale`, `format` and `quality` shape it, applied in that order to the same
-capture:
+capture (on every computer but a macOS one, which ignores them):
 
 ```ts
 // The top-left quarter of a 1280x800 screen, halved, as a JPEG.
@@ -716,7 +725,8 @@ can differ. The platform holds only the newest capture of a computer, so a
 `stale_capture`, which does not clear by waiting: take a new screenshot and use
 its name. `capture` beside `fresh: true` is a `ValidationError`, because a
 named capture is one already taken. Both fields are absent on a saved frame,
-and from a platform that does not name its captures.
+from a platform that does not name its captures, and on a macOS computer, which
+does not check `capture` and always answers with the whole screen as a PNG.
 
 ### Windows
 
@@ -1446,8 +1456,8 @@ meaning two things depending on who got there first. The markers still arrive on
 nominated tree never armed, because a watch that did not arm is silent in
 exactly the way a tree where nothing happened is.
 
-Windows guests have no event stream at all: there is nowhere in the guest to run
-the watcher the guest half needs.
+Windows and macOS computers have no event stream at all; on those, `events()`
+and `waitFor()` end with an error that says so.
 
 ### Webhooks
 
@@ -1966,10 +1976,16 @@ raised as `InsufficientCreditsError` (see above). A 403 without
 `reason: "revoked"` may likewise be the model key's own `permission_error`.
 
 A 403 can come two ways, and they read differently. One that arrives as the
-run's `error` event — a refusal after the run started — reaches `agent()`'s
-thrown error without `reason`: it withholds that word (see below), so
-`err.reason` and `err.body.reason` are `undefined` there, a revocation included,
-and only `agentStream()`'s `error` event keeps it, as `raw.reason`. One answered
+run's `error` event after the run has acted (a step event arrived, or the frame
+lists steps) reaches `agent()`'s thrown error without `reason`: it withholds
+that word (see below), so `err.reason` and `err.body.reason` are `undefined`
+there, a revocation included, and only `agentStream()`'s `error` event keeps it,
+as `raw.reason`. A refusal on that event before the first step, whose frame
+lists no steps, means the run never started and keeps its `reason`. There
+`reason: "contention"` (a `ConflictError`: another run is driving the computer,
+or its disk is still being made) means the computer is busy, `isTransient`
+answers true, and the same call is safe once the other run ends or the disk is
+ready. One answered
 before the stream opens is the HTTP response itself: it keeps `err.reason` on
 both `agent()` and `agentStream()`, and `agentStream()` throws it rather than
 yielding an `error` event. `agentOnce()`'s HTTP error always keeps `err.reason`.
@@ -1991,10 +2007,10 @@ error's `body`. None of those statuses is a transport failure: the credential is
 no longer valid for that account, or the model key's account refused, so
 replaying the same request with the same key spends again and is refused again.
 `isTransient` answers false
-for a mid-run refusal, and cannot be talked out of it by the frame — a `reason`
-word arriving on a stream is retry advice about one request, which a run that has
-already clicked things is not, so it is withheld from the thrown error (the
-streaming `error` event's `raw` still has it).
+for a refusal after the run has acted, and cannot be talked out of it by the
+frame — a `reason` word arriving on a stream is retry advice about one request,
+which a run that has already clicked things is not, so it is withheld from the
+thrown error (the streaming `error` event's `raw` still has it).
 
 The long writes are refused the same way and at the same kind of point — `create`,
 `move`, a template publish, and the webhook create and update can all stop after
@@ -3051,7 +3067,7 @@ the client asking politely:
 | `vnc.viewUrl` / `vnc.viewToken` | watch only. The platform *drops input* on this socket, so a patched client still cannot type — and takes the clipboard capability out of the connection as it is negotiated, so what the person at the desktop copies does not come back over it either. |
 | `vnc.embedUrl` | the hosted viewer, watch-only, for an `<iframe>`. The credential is in the URL fragment, which browsers never send to a server — so it stays out of access logs and out of `Referer`. |
 | `vnc.terminalUrl` | an interactive PTY in the guest, on the *controlling* credential. `''` on Windows; present but refused on a computer that has not been cold-booted since terminals shipped. |
-| `vnc.eventsUrl` | the event stream — what this computer *does*, pushed rather than polled for, on the *controlling* credential. `''` on Windows and for a viewer, because a window title is content. See [Events](#events); `events()` reads it for you. |
+| `vnc.eventsUrl` | the event stream — what this computer *does*, pushed rather than polled for, on the *controlling* credential. `''` on Windows, on macOS, and for a viewer (because a window title is content). See [Events](#events); `events()` reads it for you. |
 
 Neither is your API key, which is every computer on the account, forever. Both
 end when the computer restarts.
@@ -5351,6 +5367,7 @@ mandala snapshots create workbench --name before-upgrade
 mandala snapshots schedule set workbench --hour 4 --minute 30 --tz UTC
 mandala webhooks create https://hooks.example.com/mandala --event computer.ready --json
 mandala webhooks deliveries whk-example --json
+mandala webhooks deliveries whk-example --state exhausted --limit 50 --before whd-example
 mandala secrets list --workspace ws-example
 mandala secrets get OPENAI_API_KEY                   # metadata only, never the value
 printf %s "$OPENAI_API_KEY" | mandala secrets set OPENAI_API_KEY
@@ -5389,7 +5406,11 @@ Webhook create accepts repeatable `--event` and `--computer` filters,
 to change delivery state. Create and rotate print the newly returned signing
 secret **once** in the result, with a reminder on stderr. Save that result: get
 and list do not return the secret. `webhooks test` queues a delivery; inspect
-`webhooks deliveries` to learn whether it was delivered.
+`webhooks deliveries` to learn whether it was delivered. `webhooks deliveries`
+prints one page, newest first (the newest 100 by default): `--state` keeps one
+state (`pending`, `in_flight`, `delivered`, `exhausted` or `dropped`),
+`--limit` takes 1 to 100, and `--before` takes the last delivery id of the
+previous page for the page before it.
 
 `secrets set NAME` reads the value from stdin (less one trailing `\n` or
 `\r\n`, which `--keep-newline` keeps) or, at a terminal, from a prompt with

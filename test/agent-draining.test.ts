@@ -141,7 +141,14 @@ describe('isTransient on the draining refusal', () => {
 
   it('reads a run that had started and then failed with the word as not transient', async () => {
     vi.useRealTimers();
-    const frame = { error: 'paused', status: 503, reason: 'draining', steps: [] };
+    // A frame that lists a step: the run had acted, so the word is withheld.
+    // (A frame before any step keeps its reason; the run never started.)
+    const frame = {
+      error: 'paused',
+      status: 503,
+      reason: 'draining',
+      steps: [{ n: 1, tool: 'computer', action: 'left_click' }],
+    };
     const { c } = await sdk((call) =>
       startsRun(call)
         ? new Response(`event: error\ndata: ${JSON.stringify(frame)}\n\n`, {

@@ -578,6 +578,57 @@ describe('launch() resent under its key, when the create is replayed', () => {
   });
 });
 
+describe('a refusal on agent()’s stream before the run started', () => {
+  // Another run driving the computer, or its disk still being made, is
+  // refused as the run's error event before any step. Nothing ran, so the
+  // `contention` word survives and the same call is safe once it clears.
+  const BUSY = {
+    error: 'an agent is already driving this computer',
+    status: 409,
+    reason: 'contention',
+    steps: [],
+  };
+
+  it('keeps reason contention, so isTransient answers true', async () => {
+    const { client: c } = client((call) =>
+      call.path.endsWith('/agent') ? errorStream(BUSY) : anyRoute(call),
+    );
+    const computer = await c.computers.get('vm-1');
+    const err = await computer.agent({ prompt: 'go', modelKey: 'sk' }).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictError);
+    expect((err as APIError).reason).toBe('contention');
+    expect(isTransient(err)).toBe(true);
+  });
+
+  it('keeps it when the frame carries no step list at all', async () => {
+    const { steps: _omitted, ...bare } = BUSY;
+    const { client: c } = client((call) =>
+      call.path.endsWith('/agent') ? errorStream(bare) : anyRoute(call),
+    );
+    const computer = await c.computers.get('vm-1');
+    const err = await computer.agent({ prompt: 'go', modelKey: 'sk' }).catch((e) => e);
+    expect((err as APIError).reason).toBe('contention');
+    expect(isTransient(err)).toBe(true);
+  });
+
+  it('withholds it once a step event has arrived', async () => {
+    const { client: c } = client((call) =>
+      call.path.endsWith('/agent')
+        ? new Response(
+            'event: step\ndata: {"n":1,"tool":"computer","action":"left_click","detail":"x"}\n\n' +
+              `event: error\ndata: ${JSON.stringify(BUSY)}\n\n`,
+            { headers: { 'content-type': 'text/event-stream' } },
+          )
+        : anyRoute(call),
+    );
+    const computer = await c.computers.get('vm-1');
+    const err = await computer.agent({ prompt: 'go', modelKey: 'sk' }).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictError);
+    expect((err as APIError).reason).toBeUndefined();
+    expect(isTransient(err)).toBe(false);
+  });
+});
+
 describe('the reason word on an agent route’s 403', () => {
   // The docs tell a caller who must tell a revocation from the model key's own
   // permission_error which surface keeps the word: agent() withholds it from a
@@ -586,15 +637,29 @@ describe('the reason word on an agent route’s 403', () => {
   // opens keeps it on agent() and agentStream() alike.
   const FRAME = { error: 'credential revoked', status: 403, reason: 'revoked' };
 
-  it('is withheld from the error agent() throws', async () => {
+  it('is withheld from the error agent() throws once the frame lists a step', async () => {
+    const acted = { ...FRAME, steps: [{ n: 1, tool: 'computer', action: 'left_click' }] };
     const { client: c } = client((call) =>
-      call.path.endsWith('/agent') ? errorStream(FRAME) : anyRoute(call),
+      call.path.endsWith('/agent') ? errorStream(acted) : anyRoute(call),
     );
     const computer = await c.computers.get('vm-1');
     const err = await computer.agent({ prompt: 'go', modelKey: 'sk' }).catch((e) => e);
     expect((err as APIError).status).toBe(403);
     expect((err as APIError).reason).toBeUndefined();
     expect(((err as APIError).body as Record<string, unknown>).reason).toBeUndefined();
+  });
+
+  it('is kept on agent() for a refusal before the run took any step', async () => {
+    // Nothing ran, so the word is as true as it would be on a response. A 403
+    // stays not transient either way.
+    const { client: c } = client((call) =>
+      call.path.endsWith('/agent') ? errorStream({ ...FRAME, steps: [] }) : anyRoute(call),
+    );
+    const computer = await c.computers.get('vm-1');
+    const err = await computer.agent({ prompt: 'go', modelKey: 'sk' }).catch((e) => e);
+    expect((err as APIError).status).toBe(403);
+    expect((err as APIError).reason).toBe('revoked');
+    expect(isTransient(err)).toBe(false);
   });
 
   it('is on agentStream()’s error event raw', async () => {

@@ -517,8 +517,9 @@ export type VncConnect = {
    *
    * Carries the same controlling credential as {@link url}, so treat it as that
    * credential. `''` for a viewer, because a window title is content and a
-   * watch-only credential must not read it, and `''` on a Windows guest, which
-   * has nowhere to run the watcher the guest half needs.
+   * watch-only credential must not read it, `''` on a Windows guest, which
+   * has nowhere to run the watcher the guest half needs, and `''` on a macOS
+   * computer, which has no event stream.
    *
    * Present and refused is a case to plan for, and both refusals are a `409` on
    * the upgrade rather than a socket that closes: a suspended computer is NOT

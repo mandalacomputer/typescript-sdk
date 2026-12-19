@@ -70,6 +70,7 @@ import {
   type PlanLimitError,
   RangeNotSatisfiableError,
   RateLimitError,
+  reportsSteps,
   type suspendNotStarted,
   TimeoutError,
   TooLargeError,
@@ -3783,6 +3784,14 @@ export class Computer {
         ),
       );
     }
+    if (this.os === 'macos') {
+      throw settled(
+        new MandalaError(
+          `${this.id} runs macOS, which has no event stream. Poll its state instead ` +
+            '(for example with signals() or a polled exec).',
+        ),
+      );
+    }
     throw settled(
       new MandalaError(
         `${this.id} has no events_url. Its host may predate the event stream, or this ` +
@@ -3889,7 +3898,8 @@ export class Computer {
    *
    * Full-resolution PNG by default. Passing `width` returns a downscaled JPEG
    * instead — much cheaper, and enough for a thumbnail or a "has anything
-   * changed" check.
+   * changed" check. On a macOS computer `width` is ignored: see "Shaping the
+   * picture" below.
    *
    * **PASS `fresh` WHENEVER THE IMAGE IS FEEDING A DECISION.** Without it the
    * platform may serve a frame up to 1.5 seconds old, which is what makes N
@@ -3919,7 +3929,17 @@ export class Computer {
    * host's idle window; anything that drives the desktop — {@link click},
    * {@link type}, {@link exec} — both counts as use and resumes it.
    *
-   * **Shaping the picture.** `region`, `scale`, `format` and `quality` are a
+   * **Shaping the picture.** On a macOS computer none of this shaping
+   * applies. A Mac answers every screenshot with a PNG of the whole screen at
+   * its own size. `width`, `scale`, `region`, `format` and `quality` are
+   * ignored rather than refused, and `capture` is not checked, so a Mac never refuses with `stale_capture`.
+   * Because the picture is never cropped or scaled, its pixels are screen
+   * coordinates. Do not divide by a requested scale or add a requested region
+   * offset. Check `computer.os === 'macos'`, or read
+   * {@link screenshotWithInfo}'s `contentType` and the image's real size,
+   * before applying any crop or scale arithmetic.
+   *
+   * Everywhere else, `region`, `scale`, `format` and `quality` are a
    * crop, a smaller image and a cheaper encoding, applied in that order to the
    * same capture — the cheaper frame to hand a model:
    *
@@ -3992,6 +4012,10 @@ export class Computer {
    * `suspended` is that marker. A saved frame is the desktop as it was
    * suspended — a stored picture, not the screen now, and not coordinates to
    * click on. Same arguments and same refusals as {@link screenshot}.
+   *
+   * On a macOS computer `capture` and `captureSize` are always absent and
+   * `contentType` is always `image/png`: a Mac ignores every shaping argument
+   * and answers with the whole screen.
    *
    * ```ts
    * const shot = await c.screenshotWithInfo();
@@ -6035,7 +6059,12 @@ export class Computer {
    * five seconds otherwise). The same reasonless 503 also answers a chunk
    * whose reply was lost, so the status read decides where to go on from; a
    * 404 there before any chunk was acknowledged means nothing was staged and
-   * the upload starts at offset 0. A status read refused the same way (a 429, that
+   * the upload starts at offset 0. A chunk refused with a 409
+   * {@link ConflictError} whose reason is `contention` (the computer was
+   * suspended as the chunk arrived) staged nothing either; it is waited out the
+   * same way, and the status read that follows resumes the computer. A 409
+   * with no reason or any other reason still ends the upload at once. A status
+   * read refused the same way (a 429, that
    * 503, or a {@link ConflictError} with reason `contention` while the other
    * upload's chunk is being written) is waited out too. Twelve such refusals
    * in a row, chunk or status, with no chunk accepted between them end the
@@ -6093,11 +6122,22 @@ export class Computer {
           // uploads, or its guest-agent reply pool refused the write before
           // sending it. The platform says to do the same: pause, read status
           // and resend from its offset.
-          if (!(error instanceof RateLimitError || uploadBusy(error)) || busy >= UPLOAD_BUSY_WAITS)
+          // A 409 whose reason is `contention` means the computer was suspended
+          // as the chunk arrived and nothing was staged. The status read below
+          // resumes it, and the upload goes on from the offset it reports.
+          const suspended = error instanceof ConflictError && error.reason === 'contention';
+          if (
+            !(error instanceof RateLimitError || uploadBusy(error) || suspended) ||
+            busy >= UPLOAD_BUSY_WAITS
+          )
             throw error;
           busy++;
           await sleep(
-            Math.min(error.retryAfterMs ?? UPLOAD_BUSY_DEFAULT_MS, UPLOAD_BUSY_MAX_MS),
+            Math.min(
+              (error as RateLimitError | ConflictError | UnavailableError).retryAfterMs ??
+                UPLOAD_BUSY_DEFAULT_MS,
+              UPLOAD_BUSY_MAX_MS,
+            ),
             opts.signal,
           );
           // Before any chunk of this upload has been acknowledged, a 429 is
@@ -6106,7 +6146,9 @@ export class Computer {
           // request whose reply was lost, and that first chunk may have been
           // staged or even completed the file, so read status as for any
           // later chunk. A 404 status then means nothing was staged under
-          // this uploadId and the upload starts over at offset 0.
+          // this uploadId and the upload starts over at offset 0. The 409
+          // `contention` also staged nothing, but still reads status, because
+          // that read is what resumes the suspended computer.
           const unacknowledged = progress === undefined;
           if (unacknowledged && error instanceof RateLimitError) continue;
           // The status read can itself be refused while the other upload's
@@ -7107,17 +7149,23 @@ export class Computer {
    * would repeat the steps already on the desktop. The platform's own 404, 413
    * and 429 carry no prefix and keep their classes.
    *
-   * **A 403 THAT ARRIVES AS THE RUN'S `error` EVENT LOSES ITS `reason` HERE.**
-   * For a refusal after the run started, this method withholds `reason` from
-   * the error it throws (a word meaning "send it again" is not true of a run
-   * that has already acted), so `err.reason` and `err.body.reason` are
-   * `undefined` on it, a revocation included; {@link agentStream}'s `error`
-   * event keeps it as `raw.reason`. A 403 answered before the stream opens is
-   * the HTTP response itself and keeps `err.reason` on both this method and
+   * **A REFUSAL THAT ARRIVES AS THE RUN'S `error` EVENT AFTER THE RUN HAS
+   * ACTED LOSES ITS `reason` HERE.** Once a step event has arrived, or the
+   * frame lists steps, this method withholds `reason` from the error it throws
+   * (a word meaning "send it again" is not true of a run that has already
+   * acted), so `err.reason` and `err.body.reason` are `undefined` on it, a
+   * revocation included; {@link agentStream}'s `error` event keeps it as
+   * `raw.reason`. A refusal before the first step, whose frame lists no steps,
+   * means the run never started and keeps its `reason`: a {@link ConflictError}
+   * with `reason: "contention"` (another run is driving the computer, or its
+   * disk is still being made) is then transient, and the same call is safe once
+   * the other run ends or the disk is ready. A 403 answered before the stream
+   * opens is the HTTP response itself and keeps `err.reason` on both this method and
    * {@link agentStream} (which throws it rather than yielding an `error`
    * event). {@link agentOnce}'s HTTP error always keeps `err.reason`.
    *
-   * None of these is a transport failure and none is worth retrying unchanged;
+   * None of the refusals after the run has acted is a transport failure, and
+   * none is worth retrying unchanged;
    * {@link APIError.body} carries the `usage` and the completed steps the
    * refusal reported, so read those before deciding what to do next.
    * {@link agentStream} surfaces the same facts as `usage` and `steps` on its
@@ -7172,8 +7220,20 @@ export class Computer {
           if (ev.threadId !== undefined) failed.threadId = ev.threadId;
           throw failed;
         }
+        // Before any step, and with no step listed on the frame, the run never
+        // started: the refusal is about this one request, so its `reason`
+        // (`contention` for another run driving the computer, or a disk
+        // still being made) is as true as it would be on a response. Once the
+        // run has acted the word is withheld; see errorForEventStatus.
+        const started = steps > 0 || reportsSteps(ev.raw);
         throw agentRouteError(
-          errorForEventStatus(ev.status, message, ev.raw, { method: 'POST' }),
+          errorForEventStatus(
+            ev.status,
+            message,
+            ev.raw,
+            { method: 'POST' },
+            { keepReason: !started },
+          ),
           steps,
           run,
         );

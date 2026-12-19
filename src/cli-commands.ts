@@ -2612,7 +2612,16 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
       case 'webhooks test':
         return output.result(raw(await client.webhooks.test(target, call)));
       case 'webhooks deliveries':
-        return output.result((await client.webhooks.deliveries(target, call)).map(raw));
+        return output.result(
+          (
+            await client.webhooks.deliveries(target, {
+              ...call,
+              ...(s('state') !== undefined ? { state: s('state') } : {}),
+              ...(n('limit') !== undefined ? { limit: n('limit') } : {}),
+              ...(s('before') !== undefined ? { before: s('before') } : {}),
+            })
+          ).map(raw),
+        );
       case 'secrets list':
         return await secretsList(client, io, output, scopeFlag(false), signal);
       case 'secrets set':

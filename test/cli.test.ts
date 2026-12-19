@@ -1336,3 +1336,65 @@ describe('scp download', () => {
     });
   });
 });
+
+describe('mandala terminal --session', () => {
+  // A session name the server would refuse is refused here, before anything is
+  // sent: the server's refusal comes on the upgrade, where Node's WebSocket
+  // cannot show its status, and retrying never helps.
+  async function terminal(session: string) {
+    const { main } = await import('../src/cli.js');
+    const { Client } = await import('../src/index.js');
+    const rec = recorder(() => json(COMPUTER));
+    const stderr: string[] = [];
+    // Throws on construction: a test that reaches the connect stops there.
+    const sockets = vi.fn(function noSocket(_url: string) {
+      throw new Error('no sockets in this test');
+    });
+    const original = globalThis.WebSocket;
+    globalThis.WebSocket = sockets as unknown as typeof WebSocket;
+    try {
+      const code = await main(['terminal', 'vm-1', '-s', session], {
+        env: { MANDALA_API_KEY: 'k' },
+        stdout: { write: (() => true) as NodeJS.WritableStream['write'] },
+        stderr: {
+          write: ((s: string | Uint8Array) => {
+            stderr.push(String(s));
+            return true;
+          }) as NodeJS.WritableStream['write'],
+        },
+        createClient: () => new Client({ apiKey: 'k', baseUrl: BASE, fetch: rec.fetch }),
+      });
+      return { code, err: stderr.join(''), calls: rec.calls.length, sockets: sockets.mock.calls };
+    } catch (error) {
+      // An unexpected error escapes main; the socket stub's is one.
+      return {
+        code: undefined,
+        err: String(error),
+        calls: rec.calls.length,
+        sockets: sockets.mock.calls,
+      };
+    } finally {
+      globalThis.WebSocket = original;
+    }
+  }
+
+  it.each([
+    ['a space', 'my session'],
+    ['33 characters', 'a'.repeat(33)],
+    ['a slash', 'a/b'],
+  ])('refuses a name with %s before any network call', async (_, session) => {
+    const r = await terminal(session);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("1-32 characters of letters, digits, '.', '_' or '-'");
+    expect(r.calls).toBe(0);
+    expect(r.sockets).toEqual([]);
+  });
+
+  it('lets a name of the allowed characters through to the connect', async () => {
+    const r = await terminal('build_2.log-a');
+    expect(r.err).not.toContain('1-32 characters');
+    expect(r.calls).toBeGreaterThan(0);
+    expect(r.sockets).toHaveLength(1);
+    expect(String(r.sockets[0]?.[0])).toContain('session=build_2.log-a');
+  });
+});
