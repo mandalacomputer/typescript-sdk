@@ -1816,6 +1816,10 @@ export class Templates {
    * document is the account's and may carry its build steps and scripts. It can
    * still read `system` templates.
    *
+   * Reading any template document, a `system` one included, needs the member
+   * role or higher. A viewer gets a {@link PermissionDeniedError} (`403`) but
+   * can still list the catalogue with {@link list}.
+   *
    * Without `version` this is the newest published version of that name — which
    * is also what a create naming the unpinned `namespace/name` resolves to.
    * {@link PublishedTemplate.versions} lists the rest.
@@ -1891,6 +1895,14 @@ export class Templates {
  * {@link PermissionDeniedError} (`403`) — starting, listing, reading, polling,
  * streaming and waiting alike. Such a key launches a computer from a published
  * template by its ref instead.
+ *
+ * MEMBER ROLE OR HIGHER, READS INCLUDED. A viewer is refused every method here
+ * with a {@link PermissionDeniedError} (`403`): list, get, progress, events and
+ * wait as well as start and cancel. A build's step names and a failed build's
+ * output echo the template document's scripts and environment values, and
+ * reading a template document needs the member role. A role lowered to viewer
+ * while events() is open, or while wait() is polling, ends it with that error,
+ * the same way a revoked key does.
  */
 export class Builds {
   #t: Transport;
@@ -2673,8 +2685,12 @@ export class Usage {
    * compute and disk are priced from, and `credits.read()` is the record of
    * what was charged.
    *
-   * With no arguments the window is the account's current billing period.
-   * Name both `from` and `to` for a window that has closed.
+   * With no arguments the window is the account's current billing period so
+   * far, capped at its most recent 62 days: a longer period (an annual plan, a
+   * long trial) is measured over only its last 62 days. `period` still
+   * describes the whole billing period, so compare `from` with `period.start`
+   * before treating the totals as the whole period's. Name both `from` and `to`
+   * for a window that has closed.
    *
    * Check {@link UsageReport.degraded} and {@link UsageReport.unmetered} on the
    * way out. Each figure is a sum across the fleet, so a hypervisor that did not
@@ -3072,9 +3088,11 @@ export class CredentialGateway {
  * listed key's {@link SshKey.reach} says which of those it is, from the account
  * this credential acts on. A key is registered once across the platform, so
  * registering one somebody else holds, or one you already hold on any account,
- * is a `ConflictError`, as is a person's key past the per-person limit. This
- * client removes only keys whose reach is `this_account`; any other key is a
- * `NotFoundError` to {@link remove}, and is removed from the dashboard.
+ * is a `ConflictError`, as is a person's key past the per-person limit. With an
+ * account-wide key, this client removes only keys whose reach is
+ * `this_account` (any other key is a `NotFoundError` to {@link remove}, and is
+ * removed from the dashboard). A key confined to a workspace can neither add
+ * nor remove keys ({@link PermissionDeniedError}).
  */
 export class SshKeys {
   #t: Transport;
@@ -3157,11 +3175,14 @@ export class SshKeys {
 
   /**
    * Remove one key. Computers stop accepting it once they receive the new list.
-   * With an API key or connected app, which is what this client uses, only a
-   * key whose {@link SshKey.reach} is `this_account` can be removed. Any other
-   * key, `everywhere` (added from the dashboard, or through the API before keys
-   * were bound to an account) or `another_account`, is a `NotFoundError`, as
-   * for a key that does not exist. Remove it from the dashboard.
+   * With an account-wide API key or connected app, which is what this client
+   * uses, only a key whose {@link SshKey.reach} is `this_account` can be
+   * removed. Any other key, `everywhere` (added from the dashboard, or through
+   * the API before keys were bound to an account) or `another_account`, is a
+   * `NotFoundError`, as for a key that does not exist. Remove it from the
+   * dashboard. An API key confined to a workspace cannot remove any key: every
+   * call is a {@link PermissionDeniedError}. Use an account-wide key or the
+   * dashboard.
    */
   async remove(keyId: string, opts: CallOptions = {}): Promise<void> {
     await this.#t.json('DELETE', P.sshKey(keyId), { signal: opts.signal });

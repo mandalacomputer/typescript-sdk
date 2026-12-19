@@ -314,6 +314,11 @@ const pinned = await client.templates.get(namespace, 'devbox', { version: '1.0.0
 Without `version` you get the newest, which is also what a create naming the
 unpinned `namespace/name` resolves to.
 
+Reading a template document, a `system` one included, needs the member role or
+higher: a viewer's key gets a `PermissionDeniedError` (`403`) from
+`templates.get()`, though it can still list the catalogue with
+`templates.list()`.
+
 `templates.list()` is the catalogue — the images a computer can be created
 from, each with the `ref` a create names it by — and `templates.schema()` is
 the JSON Schema for a `mandala/v1` document, returned as it is so an editor or
@@ -384,11 +389,13 @@ running build, so `builds.start()` is refused until then. A build that has
 already finished is a `ConflictError`, and one that finished publishing before
 the stop reached it stays `succeeded`.
 
-Builds are the account's, like the templates they build, and need an
-account-wide key: an API key confined to a workspace gets a
-`PermissionDeniedError` (`403`) from every `builds` method — `start`, `list`,
-`get`, `progress`, `events`, `cancel` and `wait` alike. It launches a computer from a
-published template by its ref instead.
+Builds are the account's, like the templates they build. Every `builds` method
+needs an account-wide key and the member role or higher, reads included: an API
+key confined to a workspace, or a viewer's key, gets a `PermissionDeniedError`
+(`403`) from `start`, `list`, `get`, `progress`, `events`, `cancel` and `wait`
+alike. A role lowered to viewer while `events()` is open or `wait()` is polling
+ends it with that error, as a revoked key does. A workspace key launches a
+computer from a published template by its ref instead.
 
 A build's steps can read secrets: list them under `spec.secrets` (on by
 default), each by its id and the variable to read it `as`, never by value. They
@@ -956,9 +963,13 @@ await c.exec('./deploy.sh', { cwd: '/src', env: { CI: '1', TOKEN: token } });
 ```
 
 On Linux those variables go *on top of* the guest's profile — `PATH` and the rest
-survive, because the command runs through `bash -lc`. On Windows they **replace**
-it: `cmd.exe /c` sources no profile, so the command sees exactly what you passed
-and nothing else, `PATH` and `SystemRoot` included. Pass what it needs there.
+survive, because the command runs through `bash -lc`. On Windows they are added
+to the guest agent's own environment, so `PATH` and `SystemRoot` stay. A name
+replaces an existing variable whatever its case (`Path` replaces `PATH`), and any
+`env` makes a Windows command several seconds slower (typically 4 to 10), since
+it then runs through Windows PowerShell. A command that expands a value into
+another program's arguments (`%TOKEN%`) puts it on that program's command line,
+so a secret is better read by the program from its environment.
 
 Or call `open()` and let the SDK write that line — it picks the browser from
 what the image has installed (`firefox-esr`, then `firefox`, then `chromium`),
@@ -1723,7 +1734,8 @@ if (sig.gap) { /* events happened that can no longer be replayed */ }
 ```
 
 `activities` are the requests sent through this computer's API — input, exec,
-window, clipboard — kept for up to seven days with no command, output or typed
+window, clipboard — plus one summary row per managed-agent run (route `agent`,
+carrying `funded` and `costUsd`), kept for up to seven days with no command, output or typed
 text. `signals` are the daemon's ephemeral observations: process exits, starts,
 stops, suspends. Neither wakes the computer, neither is complete coverage, and
 an accepted background request is not its completion.
@@ -1897,8 +1909,11 @@ console.log(`charged $${result.costUsd}`);
 
 A funded run is Anthropic only. It uses the platform's own system prompt, so
 `system` is refused, and it allows `claude-sonnet-5-5` (the default) or
-`claude-opus-5-5`. The account needs a plan, a supported billing country, and
-at least $0.02 of credits for the first model call. Each model call reserves
+`claude-opus-5-5`. Its `prompt` can be at most 64,000 characters once leading
+and trailing whitespace is trimmed; a longer one is refused with a 400 (a run on
+your own key has no such cap). The account needs to be able to use AI credits,
+a supported billing country, and at least $0.02 of credits for the first model
+call. Each model call reserves
 $0.25 (or all that remains, when less) and then settles what it actually cost. `maxCostUsd` caps the run: it
 ends with `stop: 'max_cost'` rather than start a call the cap cannot cover,
 and the last call can take the total past it. A run that runs out of credits
@@ -1923,6 +1938,12 @@ absolute link resolved against your base URL. `agentStream()` throws it when it
 is the response, and yields it as an `error` event with `status: 402` and
 `topUpUrl` set when it arrives after the stream opened. It is not a
 `ModelProviderError`, and `isTransient` answers false for it.
+
+The other shortfalls are refused before the run starts too, each with its own
+error: an account that cannot use AI credits is a 400 `APIError`; a missing or
+unsupported billing country (or a trial started from an unsupported region) is a
+403 `PermissionDeniedError`; and a billing country that could not be checked
+right now is a 503 `UnavailableError`, which is worth retrying.
 
 `client.credits.read()` reads the balance, the live lots, this plan period's
 grant and one page of the ledger. See [AI credits](#ai-credits).
@@ -2175,6 +2196,9 @@ console.log(read.nextFireAt, read.recentFires.map((f) => [f.outcome, f.runId]));
 
 - Scheduled runs spend the account's Mandala AI credits: nothing is there to
   send a model key when one fires, so `modelKey` and `system` are refused.
+  For the same reason the `prompt` can be at most 64,000 characters once
+  leading and trailing whitespace is trimmed; a longer one is refused with a
+  400 by `create` and `update` alike.
 - A schedule acts as the API key that created it, or last changed it. A key
   that expires, or is limited to specific computers, cannot make one. If the
   key is deleted, or its holder can no longer start runs on the computer, the
@@ -3078,8 +3102,18 @@ the client asking politely:
 | `vnc.terminalUrl` | an interactive PTY in the guest, on the *controlling* credential. `''` on Windows; present but refused on a computer that has not been cold-booted since terminals shipped. |
 | `vnc.eventsUrl` | the event stream — what this computer *does*, pushed rather than polled for, on the *controlling* credential. `''` on Windows, on macOS, and for a viewer (because a window title is content). See [Events](#events); `events()` reads it for you. |
 
-Neither is your API key, which is every computer on the account, forever. Both
-end when the computer restarts.
+Neither is your API key, which is every computer on the account, forever.
+Neither expires on a timer, but both are reissued. On one computer, a restart or
+a move to another workspace reissues both (a stop followed by a start does not).
+On every computer of the account, both are reissued when anyone is removed from
+the account, someone is lowered to viewer, the account or someone on it is
+suspended, or a credential is revoked as leaked. Losing seats reissues both when
+a member or owner loses a seat, and only `vnc.viewToken` when only viewers do.
+After a reissue the old credential is refused for new connections, and the
+computer's open desktop, terminal and event sockets are closed. So a published
+`embedUrl` can stop working when someone's access to the account changes, even
+though no computer restarted: read the computer again (`refresh()` or
+`computers.get(id)`) rather than cache the URL or the tokens.
 
 **`vnc.subprotocolAuth` says the credential can stay out of the URL.** Each
 socket's credential has a field of its own: `vnc.token` for `url`,
@@ -4211,8 +4245,11 @@ for (const c of u.usage.computers) {
 }
 ```
 
-With no arguments the window is the account's **current billing period**.
-Name both bounds to inspect a period that has closed:
+With no arguments the window is the account's **current billing period so far,
+up to its most recent 62 days**. A longer period (an annual plan, a long trial)
+is measured over only its last 62 days: `period` still reports the whole period,
+and `from` says where measurement started. Name both bounds to inspect a period
+that has closed:
 
 ```ts
 await client.usage.read({
@@ -4222,8 +4259,9 @@ await client.usage.read({
 ```
 
 One window at a time, and at most 62 days of it: every hypervisor replays its
-ledger a day at a time to answer, so a longer span is refused rather than quietly
-shortened. Records reach back 399 days, so an older period is read by naming both
+ledger a day at a time to answer, so a longer window that you name is refused
+rather than quietly shortened (only the default window is capped, as described
+above). Records reach back 399 days, so an older period is read by naming both
 bounds rather than by widening one. And send `from` **with** `to` when the period
 has closed — `to` on its own is measured from the current period's start, which
 is after it.
@@ -4512,7 +4550,9 @@ import {
   FileExistsError,     //       409 `exists` — a create-only upload's path is taken
   CreateOnlyConflictError,//    409 — a create-only upload refused, reason unreadable
   ComputerNotRunningError,//    409 — a noWake transfer on a computer not running
-  TooLargeError,       //     413 — more file than one request moves
+  TooLargeError,       //     413 — past a size limit (a request body, the clipboard,
+                       //           a template document, or one file transfer);
+                       //           the message names it
   RangeNotSatisfiableError,// 416 — that range names no byte the file has
   RateLimitError,      //     429 — retry after retryAfterMs when present; also
                        //           limit, remaining, resetSeconds (RateLimit-*)
@@ -4520,8 +4560,10 @@ import {
                        //           a CHANGE may or may not have happened — except
                        //           reason "draining": an agent run not started,
                        //           send it again after retryAfterMs
-  GatewayTimeoutError, //     504/524 — a proxy gave up; work may carry on (not
-                       //           for agentOnce(): its 524 stops the run)
+  GatewayTimeoutError, //     504/524 — a deadline passed (the platform's own, with a
+                       //           structured message, or a proxy's); the work may
+                       //           have happened or may carry on (not for
+                       //           agentOnce(): its 524 stops the run)
   OriginResponseError, //     520 — it answered, unreadably; work may have happened
   OriginUnreachableError,//   521-523 — a proxy could not reach it. NOT in
                        //     `isTransient`: the outcome is unknown, not "nothing happened"
@@ -4682,7 +4724,8 @@ already has; a revision that is no longer the current one, so read it again),
 and `revoked` is about the
 caller rather than the computer — the authority the request arrived with no
 longer holds, so sending it again unchanged is refused the same way (a 401 means
-present a credential again; a 403 means the role changed and signing in again
+present a credential again; a 403 means the authority itself is gone, or with
+`code: "MFA_REQUIRED"` that a second factor must be set up, and signing in again
 will not help). `isTransient` reads it before it looks at the type, which is how
 a clipboard call against a stopped computer stopped being told to retry.
 `starting` covers the guest agent's two-minute boot window after a start, a
@@ -4708,8 +4751,13 @@ means somewhere else in the region can run that size and `relocate()` takes the
 offer up, false means nowhere can and the size is the thing to change. See
 **Growing past the host**.
 
-`GatewayTimeoutError` reports a proxy timeout, rather than the platform's own
-answer. The request may have reached it, and any work it had already
+`GatewayTimeoutError` reports a deadline that passed, from one of two sources. A
+504 with a structured `error` (sometimes a `code`) is the platform's own
+deadline: a window action the guest accepted but did not report on, or an
+artifact read, capture or delete, or a result capture, that ran past its time
+limit. The action may already have happened, so check the current state before
+sending it again. A 524, or a 504 with no structured body, is a proxy timeout,
+rather than the platform's own answer. The request may have reached it, and any work it had already
 started carries on; the status alone cannot establish the outcome. What ended
 was one hop's willingness to hold a connection open with nothing crossing it,
 which is why retrying unchanged can reproduce it.
@@ -4727,11 +4775,13 @@ These failures can clear on their own. 525 and 526
 are `OriginTLSError` instead — a handshake that will fail the same way on every
 retry, so it is a deployment to fix rather than an outage to wait out.
 
-`TooLargeError` is the one with a door out of it. The 64 MiB ceiling is on a
-single transfer, not on the file, so on a download it means *ask for part of it*
+On a file download, `TooLargeError` has a door out of it. The 64 MiB ceiling is
+on a single transfer, not on the file, so on a download it means *ask for part of it*
 — `readFileChunks` pages a file of any size through the same route. On an upload
 there is no such door: the body **is** the file, so a write past the ceiling has
-to be split by whoever is sending it. `RangeNotSatisfiableError` carries `total`,
+to be split by whoever is sending it. Elsewhere (command execution, clipboard
+writes, template documents, other JSON bodies) it means the body itself is too
+big; the message names the cap. `RangeNotSatisfiableError` carries `total`,
 the file's real length off the refusal's own `Content-Range` — which is the
 entire value of a 416, since you asked about a file whose size you did not know.
 
@@ -4740,7 +4790,8 @@ neighbouring number it means the platform **was** reached and its answer could
 not be read, so the work may have happened in full, in part, or not at all.
 Before retrying anything that creates something, check whether the first attempt
 took effect.
-These proxy failures are not in `isTransient`, including 502, 504 and 520-526.
+These statuses are not in `isTransient`: 502 (the guest agent not answering, or a
+proxy), 504 (a platform or proxy deadline) and 520-526 (edge failures).
 That predicate is exported, so its caller may be wrapping a `create`. Several
 of these statuses leave the outcome unknown, which is how one computer becomes
 two; TLS failures require a configuration fix before retrying.
@@ -5094,7 +5145,8 @@ headroom is not a reservation or host-capacity guarantee and can change immediat
 This read performs no lifecycle actions.
 
 `usage` reads historical metering through `client.usage.read()`. Omit both bounds
-to use the API's current billing-period window. `--from` and `--to` independently
+to use the API's current billing-period window (the period so far, at most its
+most recent 62 days). `--from` and `--to` independently
 accept RFC 3339 timestamps with a time zone, including offsets and fractional
 seconds; valid strings are sent unchanged. Invalid timestamps and equal or
 reversed explicit bounds fail before a request. Send both bounds for a closed
@@ -5658,7 +5710,12 @@ class name, and the words are the same in `mandala-py`. For the CLI's own
 checks: `invalid_arguments`, `ambiguous_computer`, `missing_credentials`,
 `unsupported_mode`, `cancelled`, `io_error` (with `details.errno`), and
 command-specific words such as `exists`. For an API refusal, by HTTP status:
-`unauthenticated` (401), `plan_limit` (402), `permission_denied` (403),
+`unauthenticated` (401), `plan_limit` (402, or the more specific
+`insufficient_balance` for a pay-as-you-go balance too low to start something,
+or `insufficient_credits` for a funded agent run the AI credits cannot start,
+with where to add credits in `details`; a 402 the model provider returned for your own key is
+`api_error`, or `agent_error` when it arrives as a stream's error frame),
+`permission_denied` (403),
 `not_found` (404), `method_not_allowed` (405), `conflict` (409, or the more
 specific `exists`, `move_required` or `not_running`), `too_large` (413),
 `range_not_satisfiable` (416), `rate_limited` (429), `unavailable` (503),
@@ -5907,7 +5964,9 @@ account cannot be added again here. An API key removes only a key whose reach is
 `this_account`: `mandala ssh-key rm` on any other key, one added from the
 dashboard (or with an API key before keys were bound to an account) or one bound
 to another account, fails as if the id were unknown. Remove those from the
-dashboard.
+dashboard. An API key confined to a workspace cannot add or remove any key: it
+gets a `PermissionDeniedError` (`403`) whatever the key's reach, so use an
+account-wide key or the dashboard.
 
 #### Without the CLI: `ssh-config`, VS Code, scp and sftp
 
@@ -6035,7 +6094,9 @@ together, both or neither. A challenge works once and expires; adding an
 `unproven` or `legacy` key again with a valid signature replaces that
 registration, even one somebody else made, and makes it `proven`. `client.sshKeys.remove()`
 removes only a key whose reach is `'this_account'`; any other key is a
-`NotFoundError`, as for an unknown id, and is removed from the dashboard.
+`NotFoundError`, as for an unknown id, and is removed from the dashboard. That
+is with an account-wide key: a key confined to a workspace gets a
+`PermissionDeniedError` from every `remove()` (and `add()`).
 `SshAccess` has `enabled`,
 `available`, `pending`, `keyCount`, `keysPushed` and `error`. `available` is `false` for a computer made from a template that
 predates SSH, and `null` until the computer has been asked, which happens when

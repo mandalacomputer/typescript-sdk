@@ -373,8 +373,10 @@ const REASON_CLEARS: ReadonlySet<string> = new Set(['contention', 'starting']);
  * status for this refusal cannot quietly make it transient.
  *
  * The status still carries what to DO about it, and a client surfacing this should
- * keep the two apart: 401 means present a credential again, 403 means the role
- * changed and signing in again will not help.
+ * keep the two apart: 401 means present a credential again, 403 means the
+ * authority itself is gone (suspended, demoted or removed), or with
+ * `code: 'MFA_REQUIRED'` that a second factor must be set up; signing in again
+ * will not help.
  */
 /**
  * `exists` is a create-only upload (`writeFile(..., { overwrite: false })`)
@@ -1008,7 +1010,20 @@ export class InputBatchError extends APIError {
   }
 }
 
-/** 403 — authenticated, but the key's role on the account is too low. */
+/**
+ * 403 — the credential was recognised but the call is not allowed.
+ *
+ * Causes: a role too low; a suspended account or person, or a lost membership
+ * (`reason: 'revoked'`); an unverified email address; the key's own
+ * restrictions (workspace-confined, limited to specific computers, expiring,
+ * or a guest token); an unaccepted macOS licence
+ * (`code: 'MACOS_LICENCE_REQUIRED'`) or a plan that cannot run macOS
+ * (`code: 'MACOS_PLAN_REQUIRED'`); two-factor authentication required but not
+ * set up (`code: 'MFA_REQUIRED'`, `reason: 'revoked'`), which clears once the
+ * person sets up a factor; or an account policy that turns the feature off.
+ * Read `err.code`, `err.reason` and the message to tell them apart. Sending
+ * the same call again does not help.
+ */
 export class PermissionDeniedError extends APIError {
   override name = 'PermissionDeniedError';
 }
@@ -1228,9 +1243,14 @@ function moveOffer(body: unknown): { possible: boolean } | undefined {
 }
 
 /**
- * 413 — more of that file than one request moves.
+ * 413 — what was sent (or asked for) is past a size limit.
  *
- * The ceiling is on a single transfer, not on the file: the bytes cross the
+ * Request bodies have a general cap. Command execution takes a larger body,
+ * and some routes take less. The clipboard, template documents and single file
+ * transfers have limits of their own. The message names the limit that
+ * applied. On any route other than a file transfer, send a smaller body.
+ *
+ * For a file download the ceiling is on one transfer, not on the file: the bytes cross the
  * guest agent in chunks and one request holds that channel for as long as it
  * takes. On a download it is therefore not a dead end — {@link
  * Computer.readFileChunks} pages a file of any size through it, and
@@ -1342,18 +1362,27 @@ export class UnavailableError extends APIError {
 }
 
 /**
- * 504, 524 — a proxy in front of the platform gave up before the platform answered.
+ * 504, 524 — a deadline passed before an answer came. Two sources share it.
  *
- * Not a refusal, and not the platform's answer at all. Nothing was cancelled;
- * what ended was one hop's willingness to hold a connection open with no
- * response crossing it. Usually the platform has the request and is still
- * working on it — but only usually, because a 504 can also come from a hop that
- * never reached it, and the status alone does not say which hop wrote it.
+ * A 504 that carries a structured `error` (and possibly a `code`) is the
+ * platform's own deadline: a window action the guest accepted but did not
+ * report on, or an artifact read, capture or delete, or a result capture, that
+ * ran past its time limit. `err.message` is the platform's text. The action may
+ * already have happened, so check the current state before sending it again.
  *
- * Deliberately absent from {@link isTransient}, which is a change from nothing:
- * neither status was transient before this class existed either. Retrying the
- * same call unchanged reproduces it exactly, at the same place, because the hop
- * that gave up never saw how long the caller asked to wait.
+ * A 524, or a 504 with no structured body, is a proxy in front of the platform
+ * giving up before it answered. Not a refusal, and not the platform's answer at
+ * all. Nothing was cancelled; what ended was one hop's willingness to hold a
+ * connection open with no response crossing it. Usually the platform has the
+ * request and is still working on it — but only usually, because a 504 can
+ * also come from a hop that never reached it, and the status alone does not
+ * say which hop wrote it.
+ *
+ * Deliberately absent from {@link isTransient} in both cases, which is a change
+ * from nothing: neither status was transient before this class existed either.
+ * In the proxy case, retrying the same call unchanged reproduces it exactly, at
+ * the same place, because the hop that gave up never saw how long the caller
+ * asked to wait. The rest of this note is about that proxy case.
  *
  * Against `app.mandala.computer` that hop is Cloudflare and the ceiling is about
  * two minutes. Measured 2026-08-20: `sleep 130` died at 125.2s with

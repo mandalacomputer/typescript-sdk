@@ -1616,11 +1616,15 @@ export type ExecArgs = {
    * Linux exec runs through `/bin/bash -lc`, which sources the profile and puts
    * `PATH` and the rest back before the command sees it.
    *
-   * On Windows it *replaces*. The shell there is `cmd.exe /c`, which sources no
-   * profile, so the command runs with these variables and nothing else — no
-   * `PATH`, no `SystemRoot`, which is most of what `cmd.exe` needs to invoke
-   * anything. Pass the variables that command depends on, or set them inside
-   * `command` itself.
+   * On Windows they are added to the guest agent's own environment, so `PATH`,
+   * `SystemRoot` and the rest are still there. A name that matches an existing
+   * variable replaces it whatever its case (`Path` replaces `PATH`). Passing
+   * any `env` sends a Windows command through Windows PowerShell, which adds
+   * several seconds, typically 4 to 10, compared with a command that has no
+   * `env`. The values never travel on a command line, but a command that
+   * expands one into another program's arguments (`%TOKEN%`) puts it on that
+   * program's command line, so prefer a program that reads a secret from its
+   * environment.
    */
   env?: Readonly<Record<string, string>>;
 };
