@@ -442,7 +442,7 @@ export const COMMANDS: readonly Command[] = [
       ),
       flag(
         'access',
-        'Who may open it: public (paid-plan default), anyone with the link; private (trial default), an account API key (workspace-scoped keys must match the computer) or dashboard browser sign-in. Trials cannot request public access; keys never reach the app',
+        "Who may open it: public (paid-plan default), anyone with the link; private (trial default), an account API key with no expiry (a workspace-scoped key only on that workspace's computers, a computer-limited key only on those computers; never a key that expires) or dashboard browser sign-in. Trials cannot request public access; keys never reach the app",
         { choices: ['public', 'private'] },
       ),
     ],
@@ -456,7 +456,7 @@ export const COMMANDS: readonly Command[] = [
       bool('id', 'URL is the public URL id; send it without looking it up'),
       flag(
         'access',
-        'Who may open it: public, anyone with the link; private, an account API key (workspace-scoped keys must match the computer) or dashboard browser sign-in. Trials cannot request public access; keys never reach the app',
+        "Who may open it: public, anyone with the link; private, an account API key with no expiry (a workspace-scoped key only on that workspace's computers, a computer-limited key only on those computers; never a key that expires) or dashboard browser sign-in. Trials cannot request public access; keys never reach the app",
         { choices: ['public', 'private'] },
       ),
     ],
@@ -651,7 +651,12 @@ export const COMMANDS: readonly Command[] = [
     ['computer'],
     [name, bool('memory', 'Include memory'), noWait, ...waits],
   ),
-  command('snapshots restore', 'Restore a snapshot', ['snapshot'], [noWait, ...waits, ...keyed]),
+  command(
+    'snapshots restore',
+    'Restore a snapshot (on a macOS computer it returns once the boot has started, not finished)',
+    ['snapshot'],
+    [noWait, ...waits, ...keyed],
+  ),
   command(
     'snapshots clone',
     'Clone a snapshot into a computer',
