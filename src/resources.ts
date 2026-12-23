@@ -378,11 +378,15 @@ export class Computers {
     return (await this.#create(args, opts)).computer;
   }
 
-  /** {@link create}, also saying whether the answer was a replay of an earlier call's. */
+  /**
+   * {@link create}, also saying whether the answer was a replay of an earlier
+   * call's, and whether the computer was read just now, through the operation
+   * the answer named, rather than taken from the answer itself.
+   */
   async #create(
     args: P.CreateArgs,
     opts: CallOptions & IdempotencyOptions,
-  ): Promise<{ computer: Computer; replayed: boolean }> {
+  ): Promise<{ computer: Computer; replayed: boolean; readAfresh: boolean }> {
     let replayed = false;
     const body = P.createBody(args);
     const endTime = P.endTimeRequest(args);
@@ -404,7 +408,7 @@ export class Computers {
     const answer = await replayedComputer(this.#t, data, 'POST', P.COMPUTERS, opts.signal);
     const computer = oneComputer(this.#t, answer, 'POST', P.COMPUTERS);
     confirmEndTime(computer.raw, endTime, 'create', clock, replayed);
-    return { computer, replayed };
+    return { computer, replayed, readAfresh: answer !== data };
   }
 
   /**
@@ -488,7 +492,10 @@ export class Computers {
     // Settled here rather than in create, so an error from a later stage can
     // be handed back with the key that replays THIS create.
     const launchKey = idempotencyKey ?? globalThis.crypto.randomUUID();
-    const { computer, replayed } = await this.#create(args, { signal, idempotencyKey: launchKey });
+    const { computer, replayed, readAfresh } = await this.#create(args, {
+      signal,
+      idempotencyKey: launchKey,
+    });
     const id = computer.id;
     // Which system it runs is known only once the create has answered.
     const macos = computer.os === 'macos';
@@ -509,8 +516,9 @@ export class Computers {
       let stale = replayed;
       // A macOS computer reports no held RAM. What tells a boot that has just
       // failed from a computer that was already down is whether this launch saw
-      // it `building`.
-      let sawBuilding = false;
+      // it `building`. A replayed computer saying so does not count: that is the
+      // first call's answer.
+      let sawBuilding = readAfresh && computer.isBuilding;
       let startAdmitted = !stale && (computer.runningRamMb ?? 0) > 0;
       let delayMs = 0;
       for (;;) {

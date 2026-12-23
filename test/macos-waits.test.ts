@@ -147,7 +147,7 @@ describe('what stays as it was', () => {
 });
 
 describe('a macOS launch resent under its key', () => {
-  const resent = (first: string[]) => {
+  const resent = (first: string[], replay: unknown = mac('building')) => {
     let started = false;
     let at = 0;
     return setup((call) => {
@@ -157,7 +157,7 @@ describe('a macOS launch resent under its key', () => {
       }
       if (call.path.endsWith('/exec')) return json(guest);
       if (call.method === 'POST')
-        return json(mac('building'), { headers: { 'Idempotent-Replayed': 'true' } });
+        return json(replay, { headers: { 'Idempotent-Replayed': 'true' } });
       return json(mac(started ? 'running' : first[Math.min(at++, first.length - 1)]!));
     });
   };
@@ -174,6 +174,24 @@ describe('a macOS launch resent under its key', () => {
     const { value } = await timed(client.computers.launch({}, { idempotencyKey: 'k' }));
     expect(value).toBeInstanceOf(MandalaError);
     expect(rec.calls.filter((call) => call.path.endsWith('/start'))).toEqual([]);
+  });
+
+  // Answered with the operation, the create reads the computer afresh itself.
+  const operation = { operation_id: 'op-1', operation: { id: 'op-1', computer_id: 'vm-1' } };
+
+  it('does not start again a boot it saw fail, first read through the operation', async () => {
+    const { rec, client } = resent(['building', 'stopped'], operation);
+    const { value } = await timed(client.computers.launch({}, { idempotencyKey: 'k' }));
+    expect(value).toBeInstanceOf(MandalaError);
+    expect(value).not.toBeInstanceOf(TimeoutError);
+    expect(rec.calls.filter((call) => call.path.endsWith('/start'))).toEqual([]);
+  });
+
+  it('starts a computer the operation leads to that is already stopped', async () => {
+    const { rec, client } = resent(['stopped'], operation);
+    const { value } = await timed(client.computers.launch({}, { idempotencyKey: 'k' }));
+    expect(value).toMatchObject({ id: 'vm-1', status: 'running' });
+    expect(rec.calls.filter((call) => call.path.endsWith('/start'))).toHaveLength(1);
   });
 
   it('still starts one created with start: false', async () => {

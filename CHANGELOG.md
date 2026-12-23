@@ -28,7 +28,7 @@ This is the summary you read to decide whether to upgrade.
 - `waitUntilRunning()`, `waitForGuest()` and `launch()` throw at once when a
   macOS computer's boot failed, instead of waiting out the timeout. `launch()`
   resent under its key also starts a macOS computer that has since been stopped
-  or suspended.
+  or suspended, but not one whose boot it saw fail.
 - An input action or `inputBatch` called with `{ context: true }` on a macOS
   computer no longer throws after the action was carried out. A Mac reports no
   context, so the call resolves with `windows: null` and an `error` saying so.
