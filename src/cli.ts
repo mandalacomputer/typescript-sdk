@@ -58,6 +58,12 @@ const MAX_QUEUED_OUTPUT = 4 * MAX_FRAME;
 const EXIT_DRAIN_MS = 3_000;
 
 /**
+ * How long a session with no replay markers is treated as replaying. Older
+ * terminal software replays without saying so, and nothing says when it is done.
+ */
+const REPLAY_WAIT_MS = 5_000;
+
+/**
  * What `mandala terminal` exits with when it never read the shell's status: the
  * link dropped, another connection took the session, the server refused it,
  * or the exit frame carried no readable code. Never 0, which would claim the
@@ -142,6 +148,153 @@ export function queueTerminalWrite(
   const next = queued.then(() => new Promise<void>((done) => write(done)));
   void next.catch(() => {});
   return next;
+}
+
+const ESC = 0x1b;
+const BEL = 0x07;
+const ENQ = 0x05;
+const CAN = 0x18;
+const SUB = 0x1a;
+
+/** The longest escape sequence {@link ReplayQueryFilter} holds before giving it up. */
+const MAX_HELD_SEQUENCE = 4096;
+
+/** The window reports among the `CSI ... t` operations; the others change something. */
+const WINDOW_REPORTS = new Set([11, 13, 14, 15, 16, 18, 19, 20, 21]);
+
+/** Whether one complete escape sequence asks the terminal for an answer. */
+function isTerminalQuery(sequence: string): boolean {
+  if (sequence === '\x1bZ') return true;
+  const rest = sequence.slice(2);
+  if (sequence[1] === '[') {
+    const csi = /^([<=>?]?)([^ -/]*)([ -/]*)(.)$/.exec(rest);
+    if (!csi) return false;
+    const [, prefix, params, intermediates, final] = csi as unknown as string[];
+    if (intermediates === '$') return final === 'p' && (prefix === '' || prefix === '?');
+    if (intermediates !== '') return false;
+    switch (final) {
+      case 'c': // device attributes
+        return prefix !== '?' && prefix !== '<';
+      case 'n': // status and cursor position; `CSI > n` is a setting
+        return prefix === '' || prefix === '?';
+      case 'q': // terminal version
+        return prefix === '>';
+      case 'u': // keyboard mode
+        return prefix === '?' && params === '';
+      case 'x': // terminal parameters
+        return prefix === '';
+      case 't':
+        return prefix === '' && WINDOW_REPORTS.has(Number.parseInt(params!, 10));
+      default:
+        return false;
+    }
+  }
+  if (sequence[1] === 'P') return /^[0-9;]*[$+]q/.test(rest);
+  if (sequence[1] === ']') {
+    const [code, ...values] = rest.slice(0, rest.endsWith('\x07') ? -1 : -2).split(';');
+    return /^(?:4|5|1[0-9]|52)$/.test(code!) && values.includes('?');
+  }
+  return false;
+}
+
+/**
+ * Takes the terminal queries (cursor position, device attributes, colours) out
+ * of a session's replayed output, and passes everything else on as it is.
+ *
+ * A reattached session's recent output is sent again, old queries included. The
+ * local terminal would answer them, and those answers reach the shell as typed
+ * input.
+ *
+ * Works on bytes, so UTF-8 split across frames is not damaged, and holds an
+ * unfinished sequence until the next frame. Exported only for tests.
+ */
+export class ReplayQueryFilter {
+  #state: 'ground' | 'escape' | 'csi' | 'osc' | 'string' = 'ground';
+  readonly #held = new Uint8Array(MAX_HELD_SEQUENCE);
+  #length = 0;
+
+  push(bytes: Uint8Array): Uint8Array {
+    const out = new Uint8Array(this.#length + bytes.byteLength);
+    let at = 0;
+    const release = () => {
+      const held = this.flush();
+      out.set(held, at);
+      at += held.byteLength;
+    };
+    const hold = (byte: number) => {
+      this.#held[this.#length++] = byte;
+      if (this.#length === MAX_HELD_SEQUENCE) release();
+    };
+    const finish = (byte: number) => {
+      this.#held[this.#length++] = byte;
+      const sequence = Buffer.from(this.#held.subarray(0, this.#length)).toString('latin1');
+      if (isTerminalQuery(sequence)) this.flush();
+      else release();
+    };
+    for (const byte of bytes) {
+      if (this.#state === 'osc' || this.#state === 'string') {
+        if (this.#held[this.#length - 1] === ESC) {
+          if (byte === 0x5c) {
+            finish(byte);
+            continue;
+          }
+          // An ESC that does not end the string starts a new sequence.
+          this.#length -= 1;
+          release();
+          this.#state = 'escape';
+          hold(ESC);
+        } else if (byte === BEL && this.#state === 'osc') {
+          finish(byte);
+          continue;
+        } else if (byte === CAN || byte === SUB) {
+          release();
+        } else {
+          hold(byte);
+          continue;
+        }
+      }
+      if (this.#state === 'escape') {
+        const opens = this.#length === 1 ? String.fromCharCode(byte) : '';
+        if (opens === '[') this.#state = 'csi';
+        else if (opens === ']') this.#state = 'osc';
+        else if (opens !== '' && 'PX^_'.includes(opens)) this.#state = 'string';
+        if (this.#state !== 'escape' || (byte >= 0x20 && byte <= 0x2f)) {
+          hold(byte);
+          continue;
+        }
+        if (byte >= 0x30 && byte <= 0x7e) {
+          finish(byte);
+          continue;
+        }
+        release();
+      } else if (this.#state === 'csi') {
+        if (byte >= 0x20 && byte <= 0x3f) {
+          hold(byte);
+          continue;
+        }
+        if (byte >= 0x40 && byte <= 0x7e) {
+          finish(byte);
+          continue;
+        }
+        release();
+      }
+      if (byte === ESC) {
+        this.#state = 'escape';
+        hold(byte);
+      } else if (byte !== ENQ) {
+        out[at++] = byte;
+      }
+    }
+    return out.subarray(0, at);
+  }
+
+  /** The unfinished sequence still held, unchanged; the filter starts afresh. */
+  flush(): Uint8Array {
+    const held = this.#held.slice(0, this.#length);
+    this.#length = 0;
+    this.#state = 'ground';
+    return held;
+  }
 }
 
 interface TerminalOutputEntry {
@@ -473,9 +626,11 @@ export function waitForWebSocketOpen(ws: WebSocket, timeoutMs = CONNECT_TIMEOUT_
     };
     const failure = () =>
       new Died(
-        'could not reach the terminal. If this computer has been running since ' +
-          'before its host learned the feature, stop it and start it again ' +
-          '(a restart is not enough), then retry.',
+        'could not reach the terminal. Check the computer with `mandala computers get`: ' +
+          'if it is suspended or stopped, start it, then retry (stopping a suspended ' +
+          'computer discards its saved session). If it is running and was last started ' +
+          'before terminals were available, stop it and start it again (a restart is ' +
+          'not enough), then retry.',
       );
     const onOpen = () => finish(resolve);
     const onError = () => finish(() => reject(failure()));
@@ -563,7 +718,9 @@ async function cmdTerminal(target: string, session: string, io: CliIO): Promise<
   const vnc = c.vnc;
   if (!vnc?.terminalUrl) {
     if (c.os === 'windows') {
-      die(`${c.name} is a Windows computer; terminals are Linux-only for now`);
+      die(
+        `${c.name} is a Windows computer, which has no terminal; run commands with "mandala computers exec" instead`,
+      );
     }
     if (c.status !== 'running' && c.status !== 'suspended') {
       die(`${c.name} is ${c.status || 'not running'} — start it, then retry`);
@@ -581,6 +738,15 @@ async function cmdTerminal(target: string, session: string, io: CliIO): Promise<
       );
     }
     die(`${c.name} has no terminal endpoint (platform too old?)`);
+  }
+  if (c.status === 'suspended') {
+    // Unlike the rest of the API, opening a terminal does not resume a
+    // suspended computer: the upgrade is refused, and this WebSocket cannot
+    // show why. Said here, because stopping it would discard its saved session.
+    throw new CliError(
+      'not_running',
+      `${c.name} is suspended, and opening a terminal does not resume it — start it (mandala computers start ${c.id}), then retry`,
+    );
   }
   // Measured here rather than left to the first resize frame: the broker sizes
   // the PTY from the upgrade URL and everything it draws before that frame
@@ -623,6 +789,7 @@ export async function interact(
     drainTimeoutMs = EXIT_DRAIN_MS,
     measureTerminal = terminalFd,
     protocols = undefined as string[] | undefined,
+    replayWaitMs = REPLAY_WAIT_MS,
   } = {},
 ): Promise<number> {
   if (typeof WebSocket === 'undefined') {
@@ -642,6 +809,9 @@ export async function interact(
   // Why the shell's status could not be had, held until the terminal is out
   // of raw mode: a message written now would staircase down the screen.
   let unknownStatus: string | undefined;
+  // The shell ended with input still waiting for it. Held, like the status
+  // above, until the terminal is out of raw mode.
+  let inputLost = false;
   let serverError: string | undefined;
   let detachedReason: string | undefined;
   let pump: ReturnType<typeof setInterval> | undefined;
@@ -671,6 +841,26 @@ export async function interact(
     maxQueuedBytes,
   );
 
+  // Only a terminal answers queries, so output going anywhere else is left
+  // byte for byte as it came.
+  const filter = (stdout as { isTTY?: boolean }).isTTY ? new ReplayQueryFilter() : undefined;
+  let replaying = true;
+  let replayTimer: ReturnType<typeof setTimeout> | undefined;
+  // Outlasts `replaying` until the replayed output has reached the terminal:
+  // see onStdin.
+  let dropFocusReports = filter !== undefined;
+  const endReplay = () => {
+    if (replayTimer) clearTimeout(replayTimer);
+    replayTimer = undefined;
+    if (!replaying) return;
+    replaying = false;
+    if (!filter) return;
+    output.write(filter.flush());
+    void output.drained.then(() => {
+      if (!replaying) dropFocusReports = false;
+    });
+  };
+
   const sendSize = () => {
     if (ws.readyState !== WebSocket.OPEN || ttyFd === undefined) return;
     try {
@@ -683,6 +873,9 @@ export async function interact(
 
   const onStdin = (chunk: Buffer) => {
     if (ws.readyState !== WebSocket.OPEN) return;
+    // Replayed output can turn focus reporting on, and the terminal may then
+    // report at once: that is an answer to old output, not something typed.
+    if (dropFocusReports && ['\x1b[I', '\x1b[O'].includes(chunk.toString('latin1'))) return;
     ws.send(chunk);
     if (stdinBackpressure(ws.bufferedAmount) === 'pause') {
       stdin.pause();
@@ -713,6 +906,7 @@ export async function interact(
 
   const cleanup = () => {
     if (exitTimer) clearTimeout(exitTimer);
+    if (replayTimer) clearTimeout(replayTimer);
     if (output.pendingBytes > 0) {
       outputFailure ??= new Error('terminal output timed out waiting for stdout to drain');
     }
@@ -791,6 +985,14 @@ export async function interact(
               // Another connection took this session. It is still alive, so
               // reattaching works, but this process will never see its status.
               if (typeof control.reason === 'string') detachedReason = control.reason;
+            } else if (control?.type === 'replaying') {
+              // Its end is announced too, so there is no time limit from here.
+              if (replayTimer) clearTimeout(replayTimer);
+              replayTimer = undefined;
+              replaying = true;
+              dropFocusReports = filter !== undefined;
+            } else if (control?.type === 'replayed') {
+              endReplay();
             } else if (control?.type === 'exit') {
               // A code the frame did not carry as an integer must not read as
               // exit 0 — that is the difference between success and a shrug.
@@ -823,6 +1025,7 @@ export async function interact(
                     ? 'the shell ended without reporting a status'
                     : `the shell reported an unreadable status ${JSON.stringify(control.code)}`;
               }
+              if (control.input_lost === true) inputLost = true;
               // The shell has ended, but the output's tail may still be in
               // flight behind this frame. Keep receiving until the peer closes
               // or the deadline expires: calling close() now puts a native
@@ -837,12 +1040,17 @@ export async function interact(
           return;
         }
         const bytes = new Uint8Array(ev.data as ArrayBuffer);
-        output.write(bytes);
+        // Filtered as it arrives, not as it is written, so `replayed` parts old
+        // output from new exactly however slowly stdout drains.
+        output.write(replaying && filter ? filter.push(bytes) : bytes);
       };
       ws.addEventListener('message', onMessage);
       ws.addEventListener('close', endInteraction, { once: true });
       ws.addEventListener('error', endInteraction, { once: true });
+      replayTimer = setTimeout(endReplay, replayWaitMs);
     });
+    // The session ended before its replay did: what is held is still output.
+    if (replaying && filter) output.write(filter.flush());
   } finally {
     // The tail of the output goes out before the terminal is handed back, or
     // the last screenful of a session lands after the shell prompt returns.
@@ -879,6 +1087,13 @@ export async function interact(
   }
   if (unknownStatus !== undefined) {
     stderr.write(`mandala: ${terminalSafe(unknownStatus)}; reporting ${EXIT_STATUS_UNKNOWN}\n`);
+  }
+  if (inputLost) {
+    // The status is the shell's own and is passed on as it is: a script may
+    // well `exit 0` before its last line. What was not run is worth saying.
+    stderr.write(
+      'mandala: the shell ended before all the input sent to it was delivered; the rest was discarded\n',
+    );
   }
   return exitCode;
 }

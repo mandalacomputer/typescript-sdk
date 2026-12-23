@@ -188,6 +188,7 @@ import {
   wire,
 } from './models.js';
 import * as P from './paths.js';
+import { replayedComputer } from './replay.js';
 import type { CallOptions, IdempotencyOptions } from './resources.js';
 import {
   type BackgroundResult,
@@ -258,6 +259,14 @@ export const GUEST_PROBE = 'exit 0';
  * builtin needs no cmd.exe spelling.
  */
 const DESKTOP_PROBE = 'true';
+
+/**
+ * The default budget of the readiness waits on a macOS computer. A Mac can take
+ * about five minutes to boot, longer than the other systems' defaults allow.
+ *
+ * @internal
+ */
+export const MACOS_READY_MS = 300_000;
 
 /**
  * The `X-Model-Key` header a run is sent with, or none for a funded run.
@@ -351,7 +360,9 @@ export type InputOptions = CallOptions & {
    * {@link InputContext}. Costs one windows read and at most one page read,
    * bounded at 3 seconds together. An
    * action that answers nothing resolves to the context instead of
-   * `undefined`; `type` carries it as {@link TypeResult.context}.
+   * `undefined`; `type` carries it as {@link TypeResult.context}. A macOS
+   * computer never reports a context: the action is carried out and the context
+   * has `windows: null` and an `error` saying so.
    */
   context?: boolean;
 };
@@ -1920,15 +1931,15 @@ export class Computer {
    */
   async clone(name?: string, opts: CallOptions & IdempotencyOptions = {}): Promise<Computer> {
     const path = P.computerAction(this.id, 'clone');
-    const data = P.computerPayload(
-      await this.#t.json('POST', path, {
-        body: P.nameBody(name),
-        headers: idempotencyHeaders(opts.idempotencyKey),
-        signal: opts.signal,
-      }),
-    );
-    if (!data.id) throw new MandalaError(`expected a computer from POST ${path}`);
-    return new Computer(this.#t, data);
+    const data = await this.#t.json('POST', path, {
+      body: P.nameBody(name),
+      headers: idempotencyHeaders(opts.idempotencyKey),
+      signal: opts.signal,
+    });
+    const answer = await replayedComputer(this.#t, data, 'POST', path, opts.signal);
+    const record = P.computerPayload(answer);
+    if (!record.id) throw new MandalaError(`expected a computer from POST ${path}`);
+    return new Computer(this.#t, record);
   }
 
   /**
@@ -1940,9 +1951,12 @@ export class Computer {
    * characters and caps the result at 64 characters, so {@link name} afterwards
    * may not be exactly what was passed in.
    *
-   * A resize needs the computer stopped, and disks grow only. The platform
-   * refuses a rename combined with a resize, because one request cannot honour
-   * both without applying half of it.
+   * Send one setting per update: a name, a size (`cpu`, `ramMb` and `diskGb`
+   * may go together), `idleSuspendMin`, an end time, `browserProxy` or
+   * `egressProxy`. Two of them together are refused here, before any request,
+   * because one request could not honour both without applying half of it.
+   *
+   * A resize needs the computer stopped, and disks grow only.
    *
    * Snapshots already taken keep the name they were captured under.
    *
@@ -2519,6 +2533,37 @@ export class Computer {
   }
 
   /**
+   * The refusal for a macOS computer that a FRESH read shows is not coming up,
+   * or `undefined`.
+   *
+   * A macOS computer never reports `running_ram_mb`, so {@link #nothingAdmitted}
+   * can never speak for one. It does not need to: once a macOS start has been
+   * accepted the computer reads `building`, so there `stopped` and `suspended`
+   * already mean that nothing is starting. Only a read made by the wait says
+   * so; a handle from before the start may still hold the old status.
+   *
+   * The platform does not say whether a boot failed or none was made (a clone
+   * and a `start: false` create also go from `building` to `stopped`), so the
+   * messages name both.
+   */
+  #macosNotStarting(): MandalaError | undefined {
+    if (this.os !== 'macos' || this.runningRamMb !== undefined) return undefined;
+    if (this.#statusIs('stopped')) {
+      return new MandalaError(
+        `${this.id} is stopped: its boot failed, or nothing has started it. The platform does ` +
+          'not say why a macOS boot failed. Call start() to try again',
+      );
+    }
+    if (this.isSuspended) {
+      return new MandalaError(
+        `${this.id} is suspended: its resume failed, or nothing has resumed it. Call start() to ` +
+          'resume it',
+      );
+    }
+    return undefined;
+  }
+
+  /**
    * The other end of the same reading: the platform is holding memory for this
    * computer, so something IS on its way up.
    *
@@ -2678,9 +2723,21 @@ export class Computer {
    * before its process exists, and reads as stopped or suspended meanwhile, so
    * this waits for one of those and refuses only a computer the platform says
    * is holding nothing. A host that does not say is waited on.
+   *
+   * A macOS computer never reports that figure and does not need it: it reads
+   * `building` while it boots, so once this wait has read `stopped` (or
+   * `suspended`, for a resume) the boot failed or nothing started it, and that
+   * is thrown at once.
+   *
+   * `timeoutMs` defaults to 120,000, or 300,000 on a macOS computer, which can
+   * take about five minutes to boot.
    */
   async waitUntilRunning(opts: WaitOptions = {}): Promise<this> {
-    const { timeoutMs = 120_000, pollMs = 2_000, signal } = opts;
+    const {
+      timeoutMs = this.os === 'macos' ? MACOS_READY_MS : 120_000,
+      pollMs = 2_000,
+      signal,
+    } = opts;
     checkWait(timeoutMs, pollMs);
     const deadline = Date.now() + timeoutMs;
     // A create may return a stopped computer and the reason its first start
@@ -2738,7 +2795,11 @@ export class Computer {
           await this.refresh({ signal: deadlineSignal(deadline - Date.now(), signal) });
           observed = true;
           fresh = true;
-          if (this.#startAdmitted()) initialStartError = '';
+          // A macOS computer's `building` is its reservation: see
+          // #macosNotStarting.
+          if (this.#startAdmitted() || (this.os === 'macos' && this.isBuilding)) {
+            initialStartError = '';
+          }
         } catch (err) {
           // A caller who cancelled leaves now, whatever their reason is named.
           if (signal?.aborted) throw err;
@@ -2840,6 +2901,8 @@ export class Computer {
           `${this.id} is suspended and will not start on its own: call start() to resume it`,
         );
       }
+      const macos = mayRefuse ? this.#macosNotStarting() : undefined;
+      if (macos) throw macos;
       if (Date.now() >= deadline) {
         // "was still X" is only claimed about a status this wait actually saw
         // ON ITS LAST POLL; a handle nobody could refresh reports the
@@ -2896,9 +2959,20 @@ export class Computer {
    * Not entirely passive in one more way since OPL-4628: a probe failure this
    * wait is going to sit out is followed by a state re-read, so a computer that
    * stops mid-wait is reported as stopped rather than as a quiet guest.
+   *
+   * A macOS computer reads `building` while it boots. One this wait then reads
+   * as `stopped` is thrown at once: its boot failed, or nothing started it. So
+   * is one that goes from `building` to `suspended`, a resume that failed.
+   *
+   * `timeoutMs` defaults to 180,000, or 300,000 on a macOS computer, which can
+   * take about five minutes to boot.
    */
   async waitForGuest(opts: WaitOptions = {}): Promise<this> {
-    const { timeoutMs = 180_000, pollMs = 3_000, signal } = opts;
+    const {
+      timeoutMs = this.os === 'macos' ? MACOS_READY_MS : 180_000,
+      pollMs = 3_000,
+      signal,
+    } = opts;
     checkWait(timeoutMs, pollMs);
     const deadline = Date.now() + timeoutMs;
     // A clone may be handed straight to this wait. There is no guest to probe
@@ -2908,12 +2982,20 @@ export class Computer {
     // on whether a disk copy actually ran, and by the time it is written this
     // computer is no longer building either way.
     const copied = this.isBuilding;
+    // Whether this wait has seen a boot or a copy under way. A macOS computer
+    // that reads `suspended` after one is a resume that failed; one that reads
+    // it before any is only asleep, and the probe wakes it.
+    let sawBuilding = copied;
+    const macosFailure = (): MandalaError | undefined =>
+      this.isSuspended && !sawBuilding ? undefined : this.#macosNotStarting();
     if (copied) {
       await this.waitUntilBuilt({
         timeoutMs: Math.max(deadline - Date.now(), 0),
         pollMs,
         signal,
       });
+      const failure = macosFailure();
+      if (failure) throw failure;
     }
     // Whether the guest was ever actually asked. A clone handed straight to
     // this wait can spend the entire budget in the disk copy above, and the
@@ -3019,7 +3101,8 @@ export class Computer {
               // on the last poll of a wait would otherwise be thrown away and
               // the caller told the guest did not respond — about a machine
               // this loop had just learned was not running (Codex review).
-              const found = this.#guestWaitFailure();
+              sawBuilding ||= this.isBuilding;
+              const found = this.#guestWaitFailure() ?? macosFailure();
               if (found) throw found;
             } catch (inner) {
               // The caller's cancellation first, and before any predicate: the
@@ -5937,6 +6020,11 @@ export class Computer {
    * `retryAfterMs` 5000) and nothing was staged: wait, read
    * {@link fileUpload} status and resend from its offset. This method does not
    * wait itself; {@link uploadFile} does.
+   *
+   * A 409 without a reason is an offset or metadata conflict with the staged
+   * upload, whatever `overwrite` was sent: read {@link fileUpload} and resend
+   * from its offset, or cancel and use a new uploadId. Only reason `exists`
+   * ({@link FileExistsError}) says the path is taken.
    */
   async writeFileChunk(
     path: string,
@@ -5980,11 +6068,21 @@ export class Computer {
         minTimeoutMs: 300_000,
       })
       .catch((error: unknown) => {
-        // Uploads also use reasonless 409 for an offset/metadata conflict.
-        // Only an explicit unavailable reason proves a no-wake refusal.
-        if (opts.noWake && error instanceof ConflictError && error.reason === 'unavailable')
-          throw notRunningRefusal(error);
-        throw opts.overwrite === false ? createOnlyRefusal(error) : error;
+        // Uploads also use reasonless 409 for an offset/metadata conflict,
+        // create-only or not, and its message says how to go on: it is thrown
+        // as it came, never as createOnlyRefusal's "final". Only an explicit
+        // unavailable reason proves a no-wake refusal.
+        if (error instanceof ConflictError) {
+          if (opts.noWake && error.reason === 'unavailable') throw notRunningRefusal(error);
+          const said = P.isRecord(error.body) ? error.body.error : undefined;
+          if (!error.reason && !(typeof said === 'string' && said.trim())) {
+            error.message =
+              'the upload chunk was refused as a conflict: its offset or metadata may disagree ' +
+              'with what is staged; read fileUpload() and resend from its offset, or cancel and ' +
+              'use a new uploadId';
+          }
+        }
+        throw error;
       });
     const progress = parseFileUpload(result, path, opts.uploadId);
     if (
@@ -6739,7 +6837,8 @@ export class Computer {
    * Whether SSH is on for this computer, and whether it can work here.
    *
    * Check {@link SshAccess.available} as well as `enabled`: `false` there is a
-   * computer made from an image that predates SSH, which no setting fixes.
+   * computer made from an image that predates SSH, or a macOS computer, neither
+   * of which any setting fixes.
    */
   async sshAccess(opts: CallOptions = {}): Promise<SshAccess> {
     const path = P.computerAction(this.id, 'ssh');
@@ -6755,7 +6854,8 @@ export class Computer {
    * `client.sshKeys`; switching on lets the registered keys of the account's
    * owners and members log in as `user`, except keys bound to another account
    * and the keys of a member whose seat is suspended. Viewers' keys never log
-   * in.
+   * in. On a macOS computer this is a {@link ConflictError} (409, reason
+   * `unsupported_on_macos`) and nothing is stored.
    */
   async setSshAccess(enabled: boolean, opts: CallOptions = {}): Promise<SshAccess> {
     const path = P.computerAction(this.id, 'ssh');
@@ -7158,13 +7258,14 @@ export class Computer {
    * stops the loop with a 401 or 403 carrying `reason: "revoked"` — and the
    * steps already taken stand, on your key and on that desktop.
    *
-   * **A 402, 504 OR 529 HERE IS THE MODEL API'S STATUS**, for the account behind
-   * `modelKey` (billing, timeout, overloaded), relayed — never a Mandala plan
-   * limit. A 402 is raised as {@link ModelProviderError}, not
-   * {@link PlanLimitError} — unless it carries `top_up_url`, the platform's
-   * refusal of a funded run, raised as {@link InsufficientCreditsError} — and a
-   * 504 as a plain {@link APIError}, not
-   * {@link GatewayTimeoutError}; a 403 without `reason: "revoked"` may likewise
+   * **A 504 OR 529 HERE IS THE MODEL API'S STATUS** (timeout, overloaded),
+   * relayed; a 504 is raised as a plain {@link APIError}, not
+   * {@link GatewayTimeoutError}. A 402 whose message starts with `model API: `
+   * is the model provider's billing refusal ({@link ModelProviderError}). One
+   * without it is your Mandala plan refusing to resume a computer that was
+   * suspended during an OpenAI run ({@link PlanLimitError}); its message names
+   * the limit. One carrying `top_up_url` is the platform's refusal of a funded
+   * run ({@link InsufficientCreditsError}). A 403 without `reason: "revoked"` may likewise
    * be the model key's own `permission_error`. So may a 404, 413 or 429 whose
    * `error` starts `model API: `, the prefix the platform puts on what it
    * relays: a 404 or 413 the model API answered is raised as
@@ -7238,10 +7339,8 @@ export class Computer {
         // surface where the difference is money and a desktop in an unknown
         // state. `agentStream` hands the same facts back as `usage` and `steps`.
         const message = `the agent run failed: ${ev.error}`;
-        // A 402 on this route is the model API's billing refusal for the
-        // caller's model key, never the plan: nothing inside a run answers 402
-        // on the platform's behalf. A relayed 404/413/429 is the model
-        // provider's too; see agentRouteError.
+        // A 402, 404, 413 or 429 relayed from the model API is the model
+        // provider's and not the platform's own; see agentRouteError.
         if (!ev.status) {
           // No status to class it by, and still the thread it was kept in: the
           // one way to carry on from what it did.
@@ -7306,9 +7405,11 @@ export class Computer {
    * failure: the credential, the role and the account's standing are rechecked
    * before each model call and each tool, so a key revoked, a member demoted or
    * an account suspended while the run is going stops it with a `status` of 401
-   * or 403 and `reason: "revoked"` in its `raw`. A `status` of 402, 504 or 529
-   * is the model API's own (billing, timeout, overloaded) for the account behind
-   * `modelKey`, relayed — never a Mandala plan limit — and a 403 without
+   * or 403 and `reason: "revoked"` in its `raw`. A `status` of 504 or 529
+   * is the model API's own (timeout, overloaded), relayed. A 402 whose `error`
+   * starts `model API: ` is the model provider's billing refusal; one without it
+   * is your Mandala plan refusing to resume a computer that was suspended during
+   * an OpenAI run, and its `error` names the limit. A 403 without
    * `reason: "revoked"` may be the model key's `permission_error`, as may a 404,
    * 413 or 429 whose `error` starts `model API: `. Its `usage`
    * and `steps` say what had already been spent and done, which is the
@@ -7396,9 +7497,11 @@ export class Computer {
    * This form can be refused mid-run too, and here the refusal is the response:
    * a 401 or 403 with `reason: "revoked"` raised from a call that authenticated
    * when it was sent means the run was stopped between two of its steps, with
-   * the steps before it billed and done. A 402 is the model API's billing
-   * refusal for the account behind `modelKey`, raised as
-   * {@link ModelProviderError} rather than {@link PlanLimitError}; a 404 or 413
+   * the steps before it billed and done. A 402 whose message starts with
+   * `model API: ` is the model provider's billing refusal
+   * ({@link ModelProviderError}); one without it is your Mandala plan refusing
+   * to resume a computer that was suspended during an OpenAI run
+   * ({@link PlanLimitError}), and its message names the limit. A 404 or 413
    * whose `error` starts `model API: ` (the prefix the platform puts on what it
    * relays) is the model API's too, and raised as {@link ModelProviderError}
    * rather than {@link NotFoundError} or {@link TooLargeError}. A 429 with that
@@ -7435,10 +7538,9 @@ export class Computer {
         resendDraining: true,
       })
       .catch((err: unknown) => {
-        // The HTTP form of agent()'s mapping: this route's 402 is the model
-        // API's billing refusal for the caller's key, not a plan limit; a
-        // relayed 404/413/429 is the model provider's, and a 504 with the run's
-        // usage or steps is the platform answering, not an edge cut.
+        // The HTTP form of agent()'s mapping: a relayed 402/404/413/429 is the
+        // model provider's, and a 504 with the run's usage or steps is the
+        // platform answering, not an edge cut.
         throw err instanceof APIError ? agentRouteError(err, 0, run) : err;
       });
     if (!P.isRecord(data) || data.stop == null) {
@@ -7494,9 +7596,10 @@ export class Computer {
  * the same arguments and map the same refusals.
  *
  * The refusals are mapped as {@link Computer.agentOnce} maps them: a 402
- * carrying `top_up_url` is {@link InsufficientCreditsError}, and any other 402
- * is the model provider's billing refusal of `modelKey`
- * ({@link ModelProviderError}), never a plan limit.
+ * carrying `top_up_url` is {@link InsufficientCreditsError}, one whose message
+ * starts with `model API: ` is the model provider's billing refusal of
+ * `modelKey` ({@link ModelProviderError}), and any other is
+ * {@link PlanLimitError}.
  *
  * @internal
  */

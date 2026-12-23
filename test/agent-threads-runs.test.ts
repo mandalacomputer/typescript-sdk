@@ -16,6 +16,7 @@ import {
   MandalaError,
   ModelProviderError,
   NotFoundError,
+  PlanLimitError,
   TimeoutError,
   ValidationError,
 } from '../src/index.js';
@@ -575,10 +576,15 @@ describe('client.agentRuns.start and computer.startAgentRun', () => {
       .catch((e: unknown) => e);
     expect(credits).toBeInstanceOf(InsufficientCreditsError);
     expect((credits as InsufficientCreditsError).topUpUrl).toBe('https://api.test/billing');
-    const billed = await refuse(402, { error: 'billing_error' })
+    const billed = await refuse(402, { error: 'model API: billing_error' })
       .agentRuns.start('vm-1', { prompt: 'go', modelKey: 'sk' })
       .catch((e: unknown) => e);
     expect(billed).toBeInstanceOf(ModelProviderError);
+    const plan = await refuse(402, { error: 'Your plan allows 4 running computers.' })
+      .agentRuns.start('vm-1', { prompt: 'go', modelKey: 'sk' })
+      .catch((e: unknown) => e);
+    expect(plan).toBeInstanceOf(PlanLimitError);
+    expect((plan as Error).message).toBe('Your plan allows 4 running computers.');
     const busy = await refuse(409, { error: 'already driven', reason: 'contention' })
       .agentRuns.start('vm-1', { prompt: 'go' })
       .catch((e: unknown) => e);

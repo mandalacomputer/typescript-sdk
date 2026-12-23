@@ -1283,6 +1283,7 @@ export function workspaceMoveBody(workspaceId: unknown): { workspace_id: string 
 }
 
 export type UpdateArgs = {
+  /** On its own: refused here, before any request, beside any other field. */
   name?: string;
   /** Needs the computer stopped. */
   cpu?: number;
@@ -1302,6 +1303,9 @@ export type UpdateArgs = {
    * `null` follows the host's own window. Meaningful, so it survives the
    * undefined filter — which is why this is `number | null` and absent means
    * "leave it alone", rather than null doing both jobs.
+   *
+   * On its own: refused here, before any request, beside any other field,
+   * `null` included.
    */
   idleSuspendMin?: number | null;
   /**
@@ -1309,8 +1313,8 @@ export type UpdateArgs = {
    * removes it. Whole means a `credentialsSecretId` left out is removed: spread
    * {@link Computer.browserProxy} to keep it, and drop it or name new
    * credentials when the `server` changes, since they are sent to that server.
-   * On its own: the platform refuses it beside any other field. A running
-   * computer has it within seconds ({@link Computer.waitForBrowserProxy}); a
+   * On its own: refused here, before any request, beside any other field. A
+   * running computer has it within seconds ({@link Computer.waitForBrowserProxy}); a
    * stopped or suspended one is given it as it starts.
    */
   browserProxy?: BrowserProxyArgs | null;
@@ -1464,11 +1468,10 @@ export function moveBody(args: MoveArgs): Json {
 /**
  * Build a PATCH payload.
  *
- * The platform refuses a rename combined with a resize on purpose — a resize
- * needs the computer stopped and a rename does not, so one request cannot
- * honour both without applying half of it. That refusal is left to the server:
- * unlike the create/size clash it depends on the computer's current state,
- * which this function does not have.
+ * An update carries one setting: a name, a size (cpu, ramMb and diskGb
+ * together), an idle window, an end time, a browser proxy or an egress proxy.
+ * The platform refuses any two together with a 400 whatever state the computer
+ * is in, so the combination is refused here, before any request.
  *
  * An empty patch is refused here. It can only mean a caller built the arguments
  * from something that turned out to be empty, and the platform's answer to it
@@ -1542,7 +1545,14 @@ export function updateBody(args: UpdateArgs): Json {
     'endsAt',
     'endsInHours',
   ] as const;
-  for (const alone of ['egressProxy', 'endsAt', 'endsInHours'] as const) {
+  for (const alone of [
+    'egressProxy',
+    'endsAt',
+    'endsInHours',
+    'browserProxy',
+    'idleSuspendMin',
+    'name',
+  ] as const) {
     if (args[alone] === undefined) continue;
     // The two end-time fields are one setting, refused above as a pair.
     const pair = alone === 'endsAt' || alone === 'endsInHours';

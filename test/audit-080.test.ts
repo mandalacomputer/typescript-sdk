@@ -83,6 +83,33 @@ describe('a 402 from the agent routes', () => {
     expect((err as APIError).reason).toBe('revoked');
   });
 
+  it('stays the plan’s own refusal when the model API did not answer it', async () => {
+    // The computer was suspended during the run and the plan refused to resume it.
+    const said = 'Your plan allows 4 running computers.';
+    const streamed = client((call) =>
+      call.path.endsWith('/agent')
+        ? errorStream({ ...MODEL_402, error: said, code: 'INSUFFICIENT_BALANCE' })
+        : anyRoute(call),
+    );
+    const args = { prompt: 'go', modelKey: 'sk' };
+    const viaStream = await (await streamed.client.computers.get('vm-1'))
+      .agent(args)
+      .catch((e) => e);
+    const posted = client((call) =>
+      call.path.endsWith('/agent')
+        ? json({ error: said, usage: MODEL_402.usage, steps_taken: [] }, { status: 402 })
+        : anyRoute(call),
+    );
+    const once = await (await posted.client.computers.get('vm-1')).agentOnce(args).catch((e) => e);
+    for (const err of [viaStream, once]) {
+      expect(err).toBeInstanceOf(PlanLimitError);
+      expect(err).not.toBeInstanceOf(ModelProviderError);
+      expect((err as Error).message).toContain(said);
+      expect((err as Error).message).not.toMatch(/X-Model-Key/);
+      expect(isTransient(err)).toBe(false);
+    }
+  });
+
   it('is still a PlanLimitError everywhere else', async () => {
     const { client: c } = client((call) =>
       call.method === 'POST' && call.path === '/computers'

@@ -1930,8 +1930,8 @@ export type Snapshot = {
    *   takes its place, which is the only signal there is.
    * - `"pending"` — on its host and usable. This is the point to act from.
    * - `"durable"` — in backup storage too. See {@link durable}.
-   * - `"deleting"` — a deletion that began and did not finish; only listed when
-   *   asked for, with `includeUnfinished`. THERE IS NO STATE THAT MEANS DELETED:
+   * - `"deleting"` — a deletion that began and has not finished, whether still
+   *   running or stalled; only listed when asked for, with `includeUnfinished`. THERE IS NO STATE THAT MEANS DELETED:
    *   a deletion that finished takes its row with it, so what a deletion is
    *   waited on is the row's ABSENCE — the opposite polarity to a capture, which
    *   leaves no row when it FAILS. See {@link Snapshots.delete}.
@@ -3845,7 +3845,8 @@ export function toSshKeyChallenge(d: unknown, where: string): SshKeyChallenge {
  * Whether SSH is on for one computer, and whether it can work there.
  *
  * `available` has three answers and all three matter: `false` is a computer
- * made from an image that predates SSH (a new computer is the fix), `null` is
+ * made from an image that predates SSH (a new computer is the fix) or a macOS
+ * computer, which does not support SSH (`error` says so); `null` is
  * one that has not been asked yet (it is asked when it next starts).
  */
 export type SshAccess = {
@@ -3865,7 +3866,10 @@ export type SshAccess = {
   keyCount: number;
   /** How many of those the computer is given; lower than `keyCount` only past the per-computer cap. */
   keysPushed: number;
-  /** Why the computer refused the current setting; `null` otherwise. */
+  /**
+   * Why the computer refused the current setting, or, on a macOS computer, that
+   * SSH is not supported there; `null` otherwise.
+   */
   error: string | null;
   raw: Record<string, unknown>;
 };
@@ -4643,7 +4647,8 @@ export type TypeResult = {
  * whenever the page could not be read.
  *
  * `windows` is `null`, never `[]`, when the platform could not read them — a
- * Windows guest, no desktop session, a guest agent slow to answer — and `error`
+ * Windows guest, a macOS computer (which never reports a context), no desktop
+ * session, a guest agent slow to answer — and `error`
  * then says why. `error` can also sit beside `windows`, saying why `dom` is
  * `null`: no window has focus, the focused window is not Chromium, Chromium is
  * not listening, or the page was not read in time. The action itself still
@@ -4735,8 +4740,10 @@ export function toPageContext(d: unknown, what: string): PageContext {
 }
 
 /**
- * Decode the context an input answer carries, refused when it carries neither a
- * context nor the reason it has none. Called only for a request that asked.
+ * Decode the context an input answer carries. An answer that carries neither a
+ * context nor a reason (a macOS computer) decodes to `windows: null` with an
+ * `error` saying so; a malformed one is refused. Called only for a request that
+ * asked.
  */
 export function toInputContext(d: unknown, what: string): InputContext {
   const r = isRecord(d) ? d : {};
@@ -4763,8 +4770,22 @@ export function toInputContext(d: unknown, what: string): InputContext {
   if (typeof r.context_error === 'string' && r.context_error) {
     return { windows: null, focused: null, dom: null, error: r.context_error };
   }
+  // A macOS computer carries out the action and answers no context at all. The
+  // action has happened, so this is a context that could not be read, not a
+  // failure: throwing would invite the caller to send the action again.
+  if (
+    (r.context === undefined || r.context === null) &&
+    (r.context_error === undefined || r.context_error === null || r.context_error === '')
+  ) {
+    return {
+      windows: null,
+      focused: null,
+      dom: null,
+      error: 'the answer carried no context; a macOS computer does not report one',
+    };
+  }
   throw new MandalaError(
-    `expected context or context_error from ${what}, which was asked for context`,
+    `expected context to be an object or context_error to be a string from ${what}`,
   );
 }
 

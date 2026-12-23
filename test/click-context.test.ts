@@ -125,10 +125,15 @@ describe('click context', () => {
     });
   });
 
-  it('refuses an answer that carries neither, rather than calling it an empty desktop', async () => {
+  it('answers no windows, never an empty desktop, when the answer carries no context', async () => {
     const { client: c } = client(inputAnswers({ ok: true }));
     const computer = await c.computers.get('vm-1');
-    await expect(computer.click(1, 2, [], { context: true })).rejects.toThrow(MandalaError);
+    expect(await computer.click(1, 2, [], { context: true })).toEqual({
+      windows: null,
+      focused: null,
+      dom: null,
+      error: expect.stringMatching(/macOS/),
+    });
     const bad = client(inputAnswers({ ok: true, context: { windows: {}, focused: null } }));
     await expect(
       (await bad.client.computers.get('vm-1')).click(1, 2, [], { context: true }),

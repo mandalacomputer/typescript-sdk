@@ -405,7 +405,7 @@ describe('chunks refused while another is in flight', () => {
 describe('upload error contracts', () => {
   for (const [reason, kind] of [
     ['exists', FileExistsError],
-    [undefined, CreateOnlyConflictError],
+    [undefined, ConflictError],
     ['unavailable', ComputerNotRunningError],
   ] as const) {
     it(`preserves ${reason ?? 'reasonless create-only'} refusals with the upload ID`, async () => {
@@ -428,6 +428,22 @@ describe('upload error contracts', () => {
       expect(error).toMatchObject({ uploadId });
     });
   }
+  it('keeps the way to resume in a reasonless 409 to a create-only chunk', async () => {
+    const said = 'upload offset conflicts; read the upload status before retrying';
+    for (const [answer, message] of [
+      [() => json({ error: said }, { status: 409 }), said],
+      [() => json({}, { status: 409 }), /read fileUpload\(\) and resend from its offset/],
+      [() => new Response('', { status: 409 }), /read fileUpload\(\) and resend from its offset/],
+    ] as const) {
+      const { computer } = await setup(answer);
+      const error = await computer
+        .writeFileChunk(path, new Uint8Array(3), { uploadId, offset: 0, size: 3, overwrite: false })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).not.toBeInstanceOf(CreateOnlyConflictError);
+      expect((error as Error).message).toMatch(message);
+    }
+  });
   it('does not turn a missing receipt into a new upload', async () => {
     const { computer, rec } = await setup(() => json({ error: 'missing' }, { status: 404 }));
     await expect(

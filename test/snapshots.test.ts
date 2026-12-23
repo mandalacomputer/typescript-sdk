@@ -607,16 +607,17 @@ describe('snapshots.delete() waits for the row to go', () => {
 });
 
 describe('a deletion that does not finish', () => {
-  it('is reported as a deletion that stalled, with the platform’s own remedy', async () => {
+  it('is reported as still running or stalled, which the row does not tell apart', async () => {
     // A row that STAYS is the opposite polarity to a capture, where a row that
-    // GOES is the failure. The remedy differs too and has to be said: the daemon
-    // retries these itself every fifteen minutes, and a fresh delete of the same
-    // id is accepted rather than refused.
+    // GOES is the failure. It may be a healthy deletion that outlasted a short
+    // `timeoutMs`, and a second delete is then refused, so the message must not
+    // promise that one is accepted.
     const { client: c } = client(unfinished(() => json([DELETING])));
     const err = await c.snapshots.delete('snap-1', { pollMs: 1, timeoutMs: 40 }).catch((e) => e);
 
     expect(err).toBeInstanceOf(TimeoutError);
-    expect((err as Error).message).toContain('the deletion of snap-1 stalled');
+    expect((err as Error).message).toContain('either still running or stalled');
+    expect((err as Error).message).toContain('ConflictError while the first is working');
     expect((err as Error).message).toContain('every fifteen minutes');
     expect((err as Error).message).toContain('still counts against storage');
   });
@@ -657,7 +658,7 @@ describe('a deletion that does not finish', () => {
     const err = await c.snapshots.delete('snap-1', { pollMs: 1, timeoutMs: 40 }).catch((e) => e);
 
     expect(err).toBeInstanceOf(TimeoutError);
-    expect((err as Error).message).toContain('stalled');
+    expect((err as Error).message).toContain('still running or stalled');
     const polled = rec.calls.filter((call) => call.path === '/snapshots' && call.method === 'GET');
     expect(polled.every((call) => call.query.include === 'unfinished')).toBe(true);
   });

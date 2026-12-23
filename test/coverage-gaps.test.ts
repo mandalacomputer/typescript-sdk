@@ -495,6 +495,21 @@ describe('a keyed create replayed as its operation', () => {
     expect(e.id).toBe('vm-7');
   });
 
+  it("does the same for a computer's own clone()", async () => {
+    const { rec, client } = replaying(replay);
+    const source = await client.computers.get('vm-1');
+    expect((await source.clone('x', { idempotencyKey: 'k' })).id).toBe('vm-7');
+    expect(rec.routes().slice(-2)).toEqual([
+      ['POST', 'computers/vm-1/clone'],
+      ['GET', 'computers/vm-7'],
+    ]);
+    const unnamed = replaying({ ...replay, operation: operation(null) });
+    const again = await unnamed.client.computers.get('vm-1');
+    await expect(again.clone('x', { idempotencyKey: 'k' })).rejects.toThrow(
+      /op_0123456789abcdef01234567/,
+    );
+  });
+
   describe('an ephemeral computer whose replayed read does not arrive', () => {
     const failing = (get: () => Response, del: () => Response) => {
       const { rec, client } = setup((call) => {

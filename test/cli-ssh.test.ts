@@ -766,6 +766,22 @@ describe('mandala ssh', () => {
     expect(writes(r)).toEqual([]);
   });
 
+  it('says macOS does not support SSH, and never to make a new computer', async () => {
+    const said = 'SSH is not supported on macOS computers.';
+    const respond: Responder = (call) =>
+      call.path === '/computers'
+        ? json([{ ...COMPUTER, name: 'demo', os: 'macos' }])
+        : withSsh({ ...SSH_ACCESS, available: false, enabled: false, error: said }, [])(call);
+    const sentence = 'demo runs macOS, which does not support SSH';
+    const connect = await cli(['ssh', 'demo'], { respond });
+    expect(connect.code).toBe(1);
+    expect(connect.err).toBe(
+      `mandala: ${sentence}; use "mandala terminal demo" for a shell without a key\n`,
+    );
+    const access = await cli(['ssh-access', 'demo'], { respond });
+    expect(access.out).toBe(`SSH is off for demo\n  ${sentence}\n`);
+  });
+
   it('labels by name and quotes the target it was given in the advice', async () => {
     const r = await cli(['ssh', 'vm-1'], {
       respond: (call) =>
@@ -1074,6 +1090,20 @@ describe('mandala ssh --setup', () => {
       }
       expect(fs.existsSync(knownHostsPath(home))).toBe(false);
     }
+  });
+
+  it('says a macOS computer does not support SSH, and changes nothing', async () => {
+    const home = await homeWithKey();
+    const r = await cli(['ssh', '--setup', 'demo'], {
+      home,
+      respond: (call) =>
+        call.path === '/computers'
+          ? json([{ ...COMPUTER, name: 'demo', os: 'macos' }])
+          : withSsh({ ...SSH_ACCESS, available: false, enabled: false }, [])(call),
+    });
+    expect(r.code).toBe(1);
+    expect(r.err).toBe('mandala: demo runs macOS, which does not support SSH\n');
+    expect(writes(r)).toEqual([]);
   });
 
   it('fails without a key, before any request', async () => {

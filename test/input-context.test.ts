@@ -124,11 +124,26 @@ describe('input context on every action', () => {
     }
   });
 
-  it('refuses an answer that carries neither', async () => {
+  it('resolves with no windows and a reason when a macOS computer reports no context', async () => {
     const { client: c } = client(inputAnswers({ ok: true }));
     const computer = await c.computers.get('vm-1');
     for (const { action, asked } of actions(computer)) {
-      await expect(asked(), action).rejects.toThrow(MandalaError);
+      expect(await asked(), action).toEqual({
+        windows: null,
+        focused: null,
+        dom: null,
+        error: expect.stringMatching(/macOS/),
+      });
+    }
+  });
+
+  it('still refuses a context or a reason it cannot read', async () => {
+    for (const bad of [{ context: 'yes' }, { context_error: 7 }]) {
+      const { client: c } = client(inputAnswers({ ok: true, ...bad }));
+      const computer = await c.computers.get('vm-1');
+      for (const { action, asked } of actions(computer)) {
+        await expect(asked(), action).rejects.toThrow(MandalaError);
+      }
     }
   });
 
