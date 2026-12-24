@@ -1515,8 +1515,8 @@ export type UsageTotals = {
    * ACCOUNT, so these lines cover the whole account and would name computers
    * outside such a key's scope; the platform withholds them and sends the
    * account-wide totals either way. {@link UsageReport.breakdown} is how to tell
-   * "no computers ran" from "this key may not see which did". macOS computers
-   * are never listed.
+   * "no metered computers ran" from "this key may not see which did". macOS
+   * computers are never listed.
    */
   computers: ComputerUsage[];
 };

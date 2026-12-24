@@ -1547,7 +1547,10 @@ export class TimeoutError extends MandalaError {
  * Not an {@link APIError}: every request succeeded, and what failed is the step
  * the platform was taking — a create that built a computer which would not
  * boot, a clone whose disk copy did not finish, a move that went nowhere. So
- * {@link isTransient} says no to it, and waiting again answers the same.
+ * {@link isTransient} says no to it, and waiting again answers the same, except
+ * for a create or clone whose code is `lost`: it can later move to `running` or
+ * `succeeded` if the computer it made is found, so read the operation again or
+ * list computers before creating another.
  *
  * {@link code} is the part to act on, and one of them is not a failure of
  * everything: `resize_not_applied` is a move that LANDED at the old size, so

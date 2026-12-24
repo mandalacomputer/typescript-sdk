@@ -2865,8 +2865,10 @@ await c.start();                              // same desktop, ~1s
 A suspend can be refused, and not every refusal clears by waiting. A
 `ConflictError` with `reason: "contention"` does (a capture, clone or migration
 reading the disk, or secrets on their way to the guest). `reason: "unsupported"`
-clears only with a stop and a start, or a host repair by support, and a 409 with
-no `reason` is unclassified. An `UnavailableError` (503) can mean the host does
+clears only with a stop and a start, or a host repair by support. A macOS
+computer with secrets bound gets the same reason and cannot be suspended at all
+while they are bound: `stop()` it instead, which ends its session. A 409 with no
+`reason` is unclassified. An `UnavailableError` (503) can mean the host does
 not have the disk space to save this computer's memory right now. On a macOS
 computer that is a 507 instead, an `APIError` with
 `err.code === "insufficient_storage"`: nothing was paused or saved and the
@@ -4441,7 +4443,7 @@ Two more fields worth knowing:
 - `breakdown` — false when the API key is scoped to a workspace. Usage is metered
   per **account**, so `usage.computers` would name computers outside
   such a key's scope and the platform withholds it; the account-wide totals still
-  arrive. The array is empty either way, and this flag is what tells "no
+  arrive. The array is empty either way, and this flag is what tells "no metered
   computers ran" from "this key may not see which did".
 
 ### AI credits

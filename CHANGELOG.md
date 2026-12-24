@@ -23,8 +23,10 @@ This is the summary you read to decide whether to upgrade.
   chunk's offset or metadata does not match what is staged: read the upload's
   status and resend from its offset.
 - `mandala usage` and `mandala billing` no longer say to retry a degraded total:
-  usage that was written off does not come back. `mandala credits` says its
-  hourly cost leaves out macOS computers.
+  usage that was written off does not come back. When no computer is listed,
+  `mandala billing` says that none was metered, not that none ran: macOS
+  computers are not metered. `mandala credits` says its hourly cost leaves out
+  macOS computers.
 - `mandala workspaces rm` without `--yes` also says that the workspace's webhook
   subscriptions are deleted, and its help and that of `mandala secrets rm` name
   what is lost.
