@@ -6449,7 +6449,8 @@ export class Computer {
    * otherwise this throws {@link ConflictError} with code `not_stopped` and no
    * `reason` (the message says whether to stop it or try again in a moment),
    * `memory: true` is refused with a 422, and a `name` over 64 characters with a
-   * 400.
+   * 400. Stopping a suspended Mac discards its saved session; to keep what was
+   * open, {@link start} it, save your work, then {@link stop} it.
    *
    * `memory: true` also captures live RAM and device state, so a restore or
    * fork resumes exactly where it was instead of booting

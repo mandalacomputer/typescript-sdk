@@ -457,12 +457,13 @@ deciding whether to rebuild or retry.
 Two of those refusals never clear, and both arrive as a `400` — a bare
 `APIError` rather than the `UnavailableError` a `503` becomes. (A create
 answered `503` may already have happened, so `isTransient` answers false for it
-too: look for the computer before sending the create again.) A document that
-builds into a family this account may not build into is one: no hypervisor will
-launch it, and what changes the answer is publishing a new version, not sending
-the create again. A document that builds nothing and names an account family is
-the other: a create is served only from the families that ship with the
-product.
+too: look for the computer first, and if you send the same create again, pass
+`{ idempotencyKey: err.idempotencyKey }` so it is not done twice.) A document
+that builds into a family this account may not build into is one: no hypervisor
+will launch it, and what changes the answer is publishing a new version, not
+sending the create again. A document that builds nothing and names an account
+family is the other: a create is served only from the families that ship with
+the product.
 
 ### Resolution
 
@@ -3532,7 +3533,8 @@ with `exit 0`, a builtin of both bash and cmd.exe, so it works on either OS.
 For the *desktop* rather than the guest agent, `await c.waitFor('computer.ready')`
 is the machine telling you — see [Events](#events). It costs one socket instead
 of a screenshot every second, and it returns at once on a desktop that is
-already up.
+already up. It is for Linux computers only: Windows and macOS have no event
+stream, so use `waitForGuest` there.
 
 These throw rather than waiting out the timeout for a state that will not
 resolve on its own. A failed build stops all three. A suspended session stops
@@ -3601,9 +3603,9 @@ the computer has moved, and a plain `update` finishes the resize.
 `succeeded` when their call returns; a clone is `running` until its disk is
 copied, a restore accepted before it finished until it ends, and a move until it
 lands. A macOS computer's create is `running` while it boots, and then
-`succeeded` even if the boot failed. Keep `waitForGuest` (or
-`waitFor('computer.ready')`) for a desktop that answers; see
-[Readiness](#readiness).
+`succeeded` even if the boot failed. Use `waitForGuest` to wait for a computer
+that answers (`waitFor('computer.ready')` is for Linux computers only, since
+Windows and macOS have no event stream); see [Readiness](#readiness).
 
 `client.operations.get(id)` reads one, and `client.operations.list({ computerId,
 idempotencyKey, limit, cursor })` pages through them newest first — pass
@@ -3722,7 +3724,8 @@ Every refusal is still immediate and still the exception it always was: a
 reason `unavailable` (not worth retrying; start the computer first) for a
 memory snapshot of a computer that is not running. On a macOS computer, stop it
 first: a snapshot there is of the disk only, and a running or suspended one is a
-`ConflictError` with code `not_stopped`.
+`ConflictError` with code `not_stopped`. Stopping a suspended Mac discards its
+saved session; to keep what was open, start it, save your work, then stop it.
 
 And an `UnavailableError` (503) while another manual capture on the account is
 being admitted, or when admission could not be confirmed — in which case the
@@ -3912,8 +3915,8 @@ and `pollMs` to change both. A failed restore throws `OperationFailedError`
 (`restore_failed`, `lost`, ...). A platform that answers only once the restore
 has finished needs no wait, and the call returns at once.
 
-On a macOS computer the platform always answers that way, and it does so once
-the restored disk is in place and its boot has been started, not finished. The
+On a macOS computer an accepted restore is always answered that way, once the
+restored disk is in place and its boot has been started, not finished. The
 computer then reads `building`, and the restore's operation already reads
 `succeeded`, so neither the return nor the operation proves the Mac is ready.
 Poll the computer (`client.computers.get`) while its status is `building`,
@@ -4910,7 +4913,8 @@ artifact read, capture or delete, or a result capture, that ran past its time
 limit. The action may already have happened, so check the current state before
 sending it again. A 524, or a 504 with no structured body, is a proxy timeout,
 rather than the platform's own answer. The request may have reached it, and any work it had already
-started carries on; the status alone cannot establish the outcome. What ended
+started carries on, except an `agentOnce()` run, which stops when its connection
+drops; the status alone cannot establish the outcome. What ended
 was one hop's willingness to hold a connection open with nothing crossing it,
 which is why retrying unchanged can reproduce it.
 After one on an `exec()` the next call may report the guest agent busy; after
@@ -4949,18 +4953,21 @@ of these statuses leave the outcome unknown, which is how one computer becomes
 two; TLS failures require a configuration fix before retrying.
 By class alone it calls only `RateLimitError` and `ConnectionError` transient. A
 `ConflictError` needs a `reason` or `code` that clears by itself (above), and an
-`UnavailableError` is transient only for a read (below) or a refusal documented as
-safe to send again. It excludes `MoveRequiredError`,
+`UnavailableError` is transient only for a read or one of the refusals named
+below. It excludes `MoveRequiredError`,
 `FileExistsError`, `CreateOnlyConflictError`, `ComputerNotRunningError` and
 `ConnectionInterruptedError` (including request timeouts), and honors recognized
 API error reasons that identify temporary or permanent failures.
 
-**A 503 is transient only for a read.** The platform answers a failure after a
-request was sent with the same 503, so a create, a command or a delete answered
+**A 503 is transient only for a read, with the two exceptions below.** The
+platform answers a failure after a request was sent with the same 503, so a create, a command or a delete answered
 503 may already have happened. Every error this SDK builds carries `err.method`,
 and `isTransient` calls an `UnavailableError` transient only when that was GET
-or HEAD; one with no recorded method, such as one built by hand, is not. Read
-the current state before sending a change again.
+or HEAD; one with no recorded method, such as one built by hand, is not. The
+exceptions are `reason: "draining"` on a call that starts an agent run, and
+`reason: "contention"` on a clipboard write, window action or browser
+connection. After any other, read the current state before sending a change
+again.
 
 The wait helpers do not ask it. They replay idempotent reads under a deadline
 you set, so they can ride out 502, 504 and 520-523. They stop on 524 (a proxy
@@ -6010,10 +6017,14 @@ exists for. A failure part-way leaves what arrived on disk, as scp and curl do.
 
 An upload replaces a file already at the guest path. `--no-overwrite` makes it
 create-only: a path that is taken fails with the error code `exists` and
-that upload writes nothing. A create-only refusal whose reason could not be read
-fails with the code `conflict` instead, says the reason is unknown, and reports
-the upload's outcome as unconfirmed: read the remote path before trying again. It applies to uploads only, and is refused on a
-download.
+that upload writes nothing. On an upload sent in one request (up to 64 MiB), a
+create-only refusal whose reason could not be read fails with the code `conflict`
+instead, says the reason is unknown, and reports the upload's outcome as
+unconfirmed: read the remote path before trying again. On a larger upload, or one
+resumed with `--upload-id`, a refusal without a reason is also `conflict` but
+keeps the platform's message: resume it with `--upload-id`, which reads the
+upload's status first. `--no-overwrite` applies to uploads only, and is refused on
+a download.
 
 ```sh
 npx --package=mandala-computer mandala scp --no-overwrite ./app.env my-computer:/home/user/.env

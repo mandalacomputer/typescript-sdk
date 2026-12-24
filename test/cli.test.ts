@@ -810,6 +810,23 @@ describe('terminal receive/output pipeline', () => {
     }
   });
 
+  it('says that input was lost even when stdout never drains', async () => {
+    vi.useFakeTimers();
+    try {
+      await session(async ({ socket, diagnostic, result }) => {
+        socket.sendRaw(frame(1));
+        socket.send({ type: 'exit', code: 7, input_lost: true });
+        await vi.advanceTimersByTimeAsync(20);
+        expect(await result).toBe(1);
+        const said = diagnostic.join('');
+        expect(said).toContain('the shell ended before all the input sent to it was delivered');
+        expect(said).toMatch(/timed out.*detached/);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('releases queued buffers on failure and makes a captured drain callback inert', async () => {
     let complete!: () => void;
     const stdout = Object.assign(new EventEmitter(), {

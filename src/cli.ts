@@ -1057,6 +1057,14 @@ export async function interact(
     await finishInteraction(() => output.drained, cleanup, close, drainTimeoutMs);
   }
 
+  if (inputLost) {
+    // The status is the shell's own and is passed on as it is: a script may
+    // well `exit 0` before its last line. What was not run is worth saying,
+    // including when local output failed too.
+    stderr.write(
+      'mandala: the shell ended before all the input sent to it was delivered; the rest was discarded\n',
+    );
+  }
   if (outputFailure) {
     stderr.write(
       `mandala: ${outputFailure.message} — detached; run the same command to reattach\n`,
@@ -1087,13 +1095,6 @@ export async function interact(
   }
   if (unknownStatus !== undefined) {
     stderr.write(`mandala: ${terminalSafe(unknownStatus)}; reporting ${EXIT_STATUS_UNKNOWN}\n`);
-  }
-  if (inputLost) {
-    // The status is the shell's own and is passed on as it is: a script may
-    // well `exit 0` before its last line. What was not run is worth saying.
-    stderr.write(
-      'mandala: the shell ended before all the input sent to it was delivered; the rest was discarded\n',
-    );
   }
   return exitCode;
 }

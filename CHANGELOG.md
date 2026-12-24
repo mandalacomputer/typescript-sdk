@@ -24,9 +24,9 @@ This is the summary you read to decide whether to upgrade.
   status and resend from its offset.
 - `mandala usage` and `mandala billing` no longer say to retry a degraded total:
   usage that was written off does not come back. When no computer is listed,
-  `mandala billing` says that none was metered, not that none ran: macOS
-  computers are not metered. `mandala credits` says its hourly cost leaves out
-  macOS computers.
+  `mandala billing` says that none was metered in the measured window, not that
+  none ran: macOS computers are not metered. `mandala credits` says its hourly
+  cost leaves out macOS computers.
 - `mandala workspaces rm` without `--yes` also says that the workspace's webhook
   subscriptions are deleted, and its help and that of `mandala secrets rm` name
   what is lost.
@@ -57,13 +57,15 @@ This is the summary you read to decide whether to upgrade.
   suggesting a stop, which would discard its saved session. It now fails with
   `not_running` before connecting.
 - `mandala terminal` says on stderr when the shell ended before all the input
-  sent to it was delivered. The exit status is still the shell's own.
+  sent to it was delivered, also when writing its output locally failed. The
+  exit status does not change.
 - `mandala terminal` no longer says that only Linux computers have terminals: a
   macOS computer has one, and a Windows computer does not.
 - `mandala ssh`, `mandala ssh --setup` and `mandala ssh-access` say that a macOS
   computer does not support SSH, instead of advising to create a new computer.
 - The message of a `GatewayTimeoutError` that names no cause no longer blames a
-  two-minute limit on the hosted API, which does not have one.
+  two-minute limit on the hosted API, which does not have one. It also says that
+  an `agentOnce()` run, unlike other work, stops when the connection drops.
 - The timeouts of `waitUntilBuilt()` and `waitForGuest()` on a macOS computer
   say it was booting, instead of naming only a disk copy.
 
@@ -107,7 +109,8 @@ This is the summary you read to decide whether to upgrade.
 - `Template.desktop` is always absent on a template you published, and a build
   step's `unknown` status does not prove the step ran.
 - macOS computers: the screen size is fixed, `Snapshot.resolution` is not the
-  real screen, `snapshot()` needs the computer stopped, and `inputBatch()` stops
+  real screen, `snapshot()` needs the computer stopped (which discards a suspended
+  one's saved session), and `inputBatch()` stops
   at a `screenshot` action and refuses `wait_for` checks and text that is not
   ASCII.
 - A clone built from a snapshot's disk ends its build stopped: call `start()`.

@@ -1602,8 +1602,9 @@ export class Snapshots {
           shortLast = false;
           // THE RAW state, the way the snapshot decoders read theirs: this
           // chooses which sentence a timeout ends with, and a coercion cannot
-          // classify. Only `deleting` is a stall — every other state is a
-          // deletion still working through the chain ahead of it.
+          // classify. Only `deleting` is a deletion that has begun, whether
+          // still running or stalled; every other state is one still working
+          // through the chain ahead of it.
           deleting = row.state === 'deleting';
           lastState = row.state;
           continue;

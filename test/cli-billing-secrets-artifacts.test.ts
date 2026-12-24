@@ -178,12 +178,23 @@ describe('billing', () => {
   });
 
   it('does not say that no computer ran when none was metered', async () => {
-    const usage = { ...USAGE, usage: { ...USAGE.usage, computers: [] } };
+    // A billing period longer than 62 days is measured over only its last 62.
+    const usage = {
+      ...USAGE,
+      period: {
+        ...USAGE.period,
+        start: '2026-01-01T00:00:00.000Z',
+        end: '2027-01-01T00:00:00.000Z',
+      },
+      from: '2026-06-21T12:00:00.000Z',
+      usage: { ...USAGE.usage, run_hours: 0, vcpu_hours: 0, ram_gb_hours: 0, computers: [] },
+    };
     const result = await harness(billingRoutes(usage)).run(['billing'], false);
     expect(result.code).toBe(0);
     expect(result.out).toContain(
-      'Top computers: none metered this period (macOS computers are not metered)',
+      'Top computers: none metered in the measured window (macOS computers are not metered)',
     );
+    expect(result.out).not.toContain('none metered this period');
     expect(result.out).not.toContain('none ran this period');
   });
 
