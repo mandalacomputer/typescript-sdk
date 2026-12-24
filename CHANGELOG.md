@@ -9,6 +9,8 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-23
+
 ### Changed
 
 - On a macOS computer `waitUntilRunning()`, `waitForGuest()` and `launch()` wait
@@ -2668,7 +2670,8 @@ No effect on the published surface, listed because it is most of the window.
 - Several parser fixes landed before that scanner was retired, each ported
   to and from the MCP server's byte-identical copy.
 
-[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.36.2...HEAD
+[Unreleased]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.36.2...v0.37.0
 [0.36.2]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.36.1...v0.36.2
 [0.36.1]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.36.0...v0.36.1
 [0.36.0]: https://github.com/mandalacomputer/typescript-sdk/compare/v0.35.0...v0.36.0
