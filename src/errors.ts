@@ -1376,7 +1376,8 @@ export class UnavailableError extends APIError {
  *
  * A 524, or a 504 with no structured body, is a proxy in front of the platform
  * giving up before it answered. Not a refusal, and not the platform's answer at
- * all. Nothing was cancelled; what ended was one hop's willingness to hold a
+ * all. Nothing was cancelled, except an `agentOnce()` run, which stops when its
+ * connection drops; what ended was one hop's willingness to hold a
  * connection open with no response crossing it. Usually the platform has the
  * request and is still working on it — but only usually, because a 504 can
  * also come from a hop that never reached it, and the status alone does not
@@ -1659,9 +1660,10 @@ const GATEWAY_TIMEOUT_MESSAGE =
   'a proxy in front of the platform gave up waiting for it to answer. Nothing was ' +
   'cancelled: the platform never saw this deadline, so anything the request had already ' +
   'set going carries on without it — usually it has the request and is still working, ' +
-  'though a 504 can come from a hop that never reached it. Most often that is a ' +
-  'foreground exec(), which sends nothing until the command ends. Use execBackground() ' +
-  'for longer commands on a Linux computer. ' +
+  'though a 504 can come from a hop that never reached it. The exception is agentOnce(): ' +
+  'its run stops when the connection drops, so check the desktop before sending it again. ' +
+  'Most often the call is a foreground exec(), which sends nothing until the command ends. ' +
+  'Use execBackground() for longer commands on a Linux computer. ' +
   'After one of those, the next call on that computer may report the guest agent as ' +
   'busy with the command that outlived the request';
 

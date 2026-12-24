@@ -1162,7 +1162,7 @@ function billingLines(q: AccountQuota, u: UsageReport): string[] {
     ...(!u.breakdown
       ? ['Top computers: withheld for this credential; the totals above still apply']
       : !top.length
-        ? ['Top computers: none metered this period (macOS computers are not metered)']
+        ? ['Top computers: none metered in the measured window (macOS computers are not metered)']
         : [
             'Top computers by run hours:',
             ...shown.map(

@@ -145,6 +145,14 @@ describe('a 504 on agentOnce()', () => {
     expect(err).toBeInstanceOf(GatewayTimeoutError);
   });
 
+  it.each([504, 524])('says that an empty %i stopped the run', async (status) => {
+    const err = await agentOnceError(() => refusal(status, undefined));
+    expect(err).toBeInstanceOf(GatewayTimeoutError);
+    expect((err as APIError).message).toContain(
+      'The exception is agentOnce(): its run stops when the connection drops, so check the desktop',
+    );
+  });
+
   it('stays a GatewayTimeoutError when the body has neither field', async () => {
     const err = await agentOnceError(() => refusal(504, { error: 'upstream timed out' }));
     expect(err).toBeInstanceOf(GatewayTimeoutError);
