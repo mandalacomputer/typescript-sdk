@@ -17,6 +17,7 @@ import {
   Computer,
   confirmEndTime,
   EphemeralComputer,
+  MACOS_READY_MS,
   postAgentRun,
   strandedText,
 } from './computer.js';
@@ -128,6 +129,7 @@ import {
   unmatchableRows,
 } from './models.js';
 import * as P from './paths.js';
+import { replayedComputer, replayedComputerId } from './replay.js';
 import {
   IDEMPOTENCY_KEY_HEADER,
   idempotencyHeaders,
@@ -267,50 +269,6 @@ const computerRecord = (data: unknown, method: string, path: string): Record<str
 const oneComputer = (t: Transport, data: unknown, method: string, path: string): Computer =>
   new Computer(t, computerRecord(data, method, path));
 
-/**
- * The computer a keyed create or clone made, when its answer was replayed as
- * `{ operation_id, operation }` rather than as the computer: the shape the
- * platform replays when the first answer was lost and the call's operation has
- * since named its computer, and when the first answer was too large to keep.
- * The computer is read afresh by the id the operation names, which also
- * brings back the desktop credentials a replayed body never carries.
- *
- * Any other answer is handed back as it came, for {@link computerRecord} to
- * accept or refuse. A replay whose operation names no computer is refused
- * naming the operation, which is where its outcome is read.
- */
-async function replayedComputer(
-  t: Transport,
-  data: unknown,
-  method: string,
-  path: string,
-  signal: AbortSignal | undefined,
-): Promise<unknown> {
-  const computerId = replayedComputerId(data, method, path);
-  if (computerId === undefined) return data;
-  return t.json('GET', P.computer(computerId), { signal });
-}
-
-/**
- * The id of the computer a replayed `{ operation_id, operation }` answer
- * names, before anything is read: `undefined` for any other answer, and a
- * refusal naming the operation when the replay names no computer.
- */
-function replayedComputerId(data: unknown, method: string, path: string): string | undefined {
-  if (!P.isRecord(data) || P.isRecord(data.computer) || data.id) return undefined;
-  const operationId = data.operation_id;
-  if (typeof operationId !== 'string' || !operationId || !('operation' in data)) return undefined;
-  const operation = data.operation;
-  const computerId = P.isRecord(operation) ? operation.computer_id : undefined;
-  if (typeof computerId !== 'string' || !computerId) {
-    throw new MandalaError(
-      `the answer to ${method} ${path} was a replay naming operation ${operationId} and no ` +
-        `computer: read operations.get('${operationId}') to learn how the call ended`,
-    );
-  }
-  return computerId;
-}
-
 export class Computers {
   #t: Transport;
 
@@ -420,11 +378,15 @@ export class Computers {
     return (await this.#create(args, opts)).computer;
   }
 
-  /** {@link create}, also saying whether the answer was a replay of an earlier call's. */
+  /**
+   * {@link create}, also saying whether the answer was a replay of an earlier
+   * call's, and whether the computer was read just now, through the operation
+   * the answer named, rather than taken from the answer itself.
+   */
   async #create(
     args: P.CreateArgs,
     opts: CallOptions & IdempotencyOptions,
-  ): Promise<{ computer: Computer; replayed: boolean }> {
+  ): Promise<{ computer: Computer; replayed: boolean; readAfresh: boolean }> {
     let replayed = false;
     const body = P.createBody(args);
     const endTime = P.endTimeRequest(args);
@@ -446,7 +408,7 @@ export class Computers {
     const answer = await replayedComputer(this.#t, data, 'POST', P.COMPUTERS, opts.signal);
     const computer = oneComputer(this.#t, answer, 'POST', P.COMPUTERS);
     confirmEndTime(computer.raw, endTime, 'create', clock, replayed);
-    return { computer, replayed };
+    return { computer, replayed, readAfresh: answer !== data };
   }
 
   /**
@@ -458,7 +420,8 @@ export class Computers {
    * one call; a launch resent under its key reads the computer afresh and
    * starts it again.
    *
-   * `timeoutMs` defaults to 180,000 and is one readiness budget beginning after
+   * `timeoutMs` defaults to 180,000, or 300,000 for a macOS computer (which can
+   * take about five minutes to boot), and is one readiness budget beginning after
    * create returns. Disk, running, guest, secrets, browser proxy, egress
    * proxy and desktop waits share the remaining time; elapsed start work also consumes it. Create and start keep their usual
    * transport deadlines, so this is not a total wall-clock limit on launch.
@@ -504,6 +467,9 @@ export class Computers {
    * `exec(..., { desktop: true })` on the returned computer is not refused as
    * "no active desktop session".
    *
+   * A macOS computer reads `building` while it boots. If it then reads `stopped`,
+   * or `suspended` for a resume, its boot failed, and that is thrown at once.
+   *
    * The returned computer is persistent. Failure never deletes it. SDK errors
    * after creation retain their type and include its id; cancellation retains
    * the caller's original reason. Use {@link ephemeral} for scoped cleanup.
@@ -512,8 +478,8 @@ export class Computers {
     args: P.CreateArgs = {},
     opts: WaitOptions & IdempotencyOptions = {},
   ): Promise<Computer> {
-    const { timeoutMs = 180_000, pollMs = 3_000, signal, idempotencyKey } = opts;
-    checkWait(timeoutMs, pollMs);
+    const { timeoutMs: given, pollMs = 3_000, signal, idempotencyKey } = opts;
+    checkWait(given === undefined ? 180_000 : given, pollMs);
     const endTime = P.endTimeRequest(args);
     // A launch with an end time never starts the computer itself (see
     // below), so one that asks to be created stopped could only fail later.
@@ -526,8 +492,14 @@ export class Computers {
     // Settled here rather than in create, so an error from a later stage can
     // be handed back with the key that replays THIS create.
     const launchKey = idempotencyKey ?? globalThis.crypto.randomUUID();
-    const { computer, replayed } = await this.#create(args, { signal, idempotencyKey: launchKey });
+    const { computer, replayed, readAfresh } = await this.#create(args, {
+      signal,
+      idempotencyKey: launchKey,
+    });
     const id = computer.id;
+    // Which system it runs is known only once the create has answered.
+    const macos = computer.os === 'macos';
+    const timeoutMs = given === undefined ? (macos ? MACOS_READY_MS : 180_000) : given;
     const deadline = performance.now() + timeoutMs;
     const remaining = (): number => {
       signal?.throwIfAborted();
@@ -542,6 +514,11 @@ export class Computers {
       // and a start it said failed may be worth sending again. So nothing is
       // read from it until the computer has been read afresh.
       let stale = replayed;
+      // A macOS computer reports no held RAM. What tells a boot that has just
+      // failed from a computer that was already down is whether this launch saw
+      // it `building`. A replayed computer saying so does not count: that is the
+      // first call's answer.
+      let sawBuilding = readAfresh && computer.isBuilding;
       let startAdmitted = !stale && (computer.runningRamMb ?? 0) > 0;
       let delayMs = 0;
       for (;;) {
@@ -565,6 +542,7 @@ export class Computers {
           stale = false;
           // A later stopped row must not erase an earlier admitted attempt.
           startAdmitted ||= (computer.runningRamMb ?? 0) > 0;
+          sawBuilding ||= computer.isBuilding;
           delayMs = pollMs;
         } catch (err) {
           signal?.throwIfAborted();
@@ -582,7 +560,8 @@ export class Computers {
         !startAdmitted &&
         (computer.status === 'stopped' || computer.isSuspended) &&
         (computer.runningRamMb === 0 ||
-          (args.start === false && computer.runningRamMb === undefined))
+          (computer.runningRamMb === undefined &&
+            (args.start === false || (macos && replayed && !sawBuilding))))
       ) {
         // A computer asked for an end time is never started here. Stopped,
         // its end time may already have come (a launch resent under its key
@@ -927,11 +906,10 @@ const SNAP_DELETE_FIRST_POLL_MS = 250;
  *
  * {@link captureTimeoutText}'s shape and its reasons, over the silences this
  * wait has — and one sentence the capture wait has no equivalent of. A ROW THAT
- * STAYS IS A DELETION THAT STALLED, where a capture that stalls is a row that
- * goes, so the reading that is bad news there is bad news here in the opposite
- * direction and needs its own remedy said out loud: the platform retries these
- * every fifteen minutes on its own, and a fresh `delete()` is accepted against
- * one rather than refused.
+ * STAYS `deleting` IS A DELETION STILL RUNNING OR ONE THAT STALLED, and the row
+ * does not say which. Either finishes by itself: the platform retries a stalled
+ * one about every fifteen minutes. A fresh `delete()` is refused while the first
+ * is working and accepted once it has stalled.
  *
  * A ROW THAT STAYS IN ITS ORDINARY STATE is the third sentence, and it is not
  * the same news. Only a row that reached `deleting` is picked up by that retry.
@@ -948,7 +926,7 @@ const SNAP_DELETE_FIRST_POLL_MS = 250;
  * means a string and an unquoted one means the row's `state` was not one
  * (/code-review).
  *
- * `stillListed`, `stalled`, `lastState` and `shortLast` are the LAST poll's;
+ * `stillListed`, `deleting`, `lastState` and `shortLast` are the LAST poll's;
  * `everSeen`, `reads`, `failures` and `aborts` are the whole wait's. Kept apart
  * for the reason the other waits keep them apart: the present tense belongs only
  * to what the last poll actually read.
@@ -957,7 +935,7 @@ const deleteTimeoutText = (w: {
   snapshotId: string;
   timeoutMs: number;
   stillListed: boolean;
-  stalled: boolean;
+  deleting: boolean;
   lastState: unknown;
   shortLast: boolean;
   everSeen: boolean;
@@ -973,11 +951,12 @@ const deleteTimeoutText = (w: {
     const where =
       `it is on snapshots.list({ includeUnfinished: true }) under that id, and it still holds ` +
       `objects and still counts against storage`;
-    return w.stalled
-      ? `the deletion of ${w.snapshotId} stalled: it was still listed as \`deleting\` after ` +
-          `${w.timeoutMs}ms, which is a deletion that began and did not finish. The platform ` +
-          `retries these itself every fifteen minutes, and a fresh delete of this id is accepted ` +
-          `again rather than refused — ${where}.`
+    return w.deleting
+      ? `${w.snapshotId} was still listed as \`deleting\` after ${w.timeoutMs}ms: the deletion ` +
+          `has begun and is either still running or stalled. It finishes without you, because ` +
+          `the platform retries a stalled one itself about every fifteen minutes; deleting the ` +
+          `id again is a ConflictError while the first is working and is accepted if it ` +
+          `stalled — ${where}.`
       : `${w.snapshotId} was still listed after ${w.timeoutMs}ms, in state ` +
           `${state} rather than \`deleting\` — so either the deletion is ` +
           `still detaching the snapshots that read through it, or it stopped there having ` +
@@ -1472,9 +1451,9 @@ export class Snapshots {
    * ```
    *
    * Throws {@link TimeoutError} if the row is still listed when the timeout runs
-   * out. That is a deletion that STALLED rather than a timeout of this call, and
-   * the message says so: the platform retries these itself every fifteen
-   * minutes, and a fresh `delete()` on the same id is accepted again. `timeoutMs`
+   * out. The deletion is still running or has stalled; only the wait ended. The
+   * platform retries a stalled one itself about every fifteen minutes, and a
+   * fresh `delete()` on the same id is accepted once it has stalled. `timeoutMs`
    * and `pollMs` are checked before anything is deleted, and whether or not
    * `wait` is going to use them — a number this refuses is a mistake in the
    * CALL, and finding it after a deletion has started is finding it too late to
@@ -1552,7 +1531,7 @@ export class Snapshots {
     // no listing, so it clears them rather than letting a timeout describe a
     // listing from half an hour ago in the present tense.
     let stillListed = false;
-    let stalled = false;
+    let deleting = false;
     let lastState: unknown;
     let shortLast = false;
     // Whether the row was EVER read, which the flags above cannot say between
@@ -1570,7 +1549,7 @@ export class Snapshots {
             snapshotId,
             timeoutMs,
             stillListed,
-            stalled,
+            deleting,
             lastState,
             shortLast,
             everSeen,
@@ -1607,12 +1586,12 @@ export class Snapshots {
           // chooses which sentence a timeout ends with, and a coercion cannot
           // classify. Only `deleting` is a stall — every other state is a
           // deletion still working through the chain ahead of it.
-          stalled = row.state === 'deleting';
+          deleting = row.state === 'deleting';
           lastState = row.state;
           continue;
         }
         stillListed = false;
-        stalled = false;
+        deleting = false;
         // The row is gone from a listing read WHOLE, which on this route is the
         // deletion having finished — there is no state that means deleted, so
         // absence is the entire signal. Conclusive at once for the reason the
@@ -1647,14 +1626,14 @@ export class Snapshots {
         if (isDeadlineAbort(err)) {
           aborts += 1;
           stillListed = false;
-          stalled = false;
+          deleting = false;
           lastState = undefined;
           shortLast = false;
           continue;
         }
         if (!isTransientForPoll(err)) throw err;
         stillListed = false;
-        stalled = false;
+        deleting = false;
         lastState = undefined;
         shortLast = false;
         failures += 1;

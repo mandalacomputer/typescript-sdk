@@ -135,7 +135,8 @@ that names credentials until the host holds them (`waitForEgressProxy()`):
 until then every connection the computer opens is closed.
 
 Pass `{ timeoutMs: 600_000, signal }` as the second argument for a larger build or
-cancellation. The default readiness budget is 180,000 milliseconds, beginning
+cancellation. The default readiness budget is 180,000 milliseconds, or 300,000
+for a macOS computer (which can take about five minutes to boot), beginning
 after create returns. Disk, running, guest, secrets, proxy and desktop waits share the remaining budget,
 including elapsed start work. Create and start retain their usual transport
 deadlines, so this is not a total wall-clock limit on launch. `pollMs` defaults
@@ -547,8 +548,9 @@ const { mechanism, context } = await c.type('hello', { context: true });
 
 The windows are read once, straight after the action, with no settle wait, so a
 window still opening may not be listed yet. When they cannot be read — a
-Windows guest, no desktop session — `windows` is `null` and `error` says why;
-the action itself still happened, so do not send it again.
+Windows guest, a macOS computer (which never reports a context), no desktop
+session — `windows` is `null` and `error` says why; the action itself still
+happened, so do not send it again.
 
 When the focused window is Chromium, the context also carries the page on
 screen as `dom`: its `url`, `title`, and the interactive elements visible in it
@@ -1997,11 +1999,13 @@ tool, so a key revoked, a member demoted or an account suspended mid-run stops
 the loop with a **401** or **403** carrying `reason: "revoked"`. The steps
 already taken stand — on your key, and on that desktop.
 
-A **402**, **504** or **529** on these routes is the *model API's* status for the
-account behind your `modelKey` — billing, timeout, overloaded — relayed as it
-came. Your Mandala plan is not the cause, so `agent()` and `agentOnce()` raise a
-402 as `ModelProviderError` rather than `PlanLimitError`. The exception is a
-402 carrying `top_up_url`, which is the platform refusing a funded run and is
+A **504** or **529** on these routes is the *model API's* status — timeout,
+overloaded — relayed as it came. A **402** whose message starts with
+`model API: ` is the model provider's billing refusal for the account behind
+your `modelKey`, raised as `ModelProviderError`. One without it is your Mandala
+plan refusing to resume a computer that was suspended during an OpenAI run,
+raised as `PlanLimitError`; its message names the limit. A 402 carrying
+`top_up_url` is the platform refusing a funded run and is
 raised as `InsufficientCreditsError` (see above). A 403 without
 `reason: "revoked"` may likewise be the model key's own `permission_error`.
 
@@ -2826,7 +2830,9 @@ both waits read the same field to decide. `waitUntilRunning()` and
 `waitForGuest()` each refuse a stopped computer the platform reports it is
 holding nothing for — which is the ordinary outcome of a no-op — and say to call
 `start()`. Where the platform does not report the figure at all, neither refuses:
-they wait, and spend the whole timeout. So a no-op followed by a wait costs you
+they wait, and spend the whole timeout. A macOS computer is the exception: it
+never reports the figure, and there a `stopped` the wait has just read is refused
+without it. So a no-op followed by a wait costs you
 an error quickly or a timeout slowly, and neither is a substitute for reading
 `c.status` — or `c.runningRamMb`, which is the figure they are reading. When the
 intent was to boot the computer, call ordinary `start()`.
@@ -2845,6 +2851,8 @@ await c.update({ idleSuspendMin: 120 });      // or null to follow the host
 is refused. `0` means never suspend — no idle suspend and no eviction under
 memory pressure — and how many computers may be pinned that way is capped by
 the plan (Solo 0, Studio 1, Fleet 4): one past the cap is a `PlanLimitError`.
+`idleSuspendMin` travels alone: beside any other field, a new name or size included,
+`update()` refuses it before any request.
 
 ### An end time
 
@@ -3432,6 +3440,12 @@ resolve on its own. A failed build stops all three. A suspended session stops
 runs a command in the guest, and a command *resumes* a suspended computer, so it
 waits through the resume and returns when the guest answers.
 
+`waitUntilRunning` waits up to 120,000 ms by default and `waitForGuest` up to
+180,000 ms; on a macOS computer both default to 300,000 ms, because a Mac can
+take about five minutes to boot. A macOS computer reads `building` while it
+boots. If it then reads `stopped` (or `suspended`, on a resume), its boot failed,
+or nothing started it, and both waits throw at once.
+
 ### Computers that are still being built
 
 A clone returns before its disk exists, because copying one can run for minutes:
@@ -3542,8 +3556,8 @@ computer returned by a replayed create, clone, update or rename therefore has
 no `vnc`; `await c.refresh()` fetches it. A keyed create or clone whose first
 answer was lost, or too large to keep, is replayed as the call's operation
 (`{ operation_id, operation }`) rather than as the computer: `create()`,
-`ephemeral()` and `snapshots.clone()` then read the computer the operation names
-and return it, with its `vnc`. One whose operation names no computer is a
+`ephemeral()`, `snapshots.clone()` and a computer's own `clone()` then read the
+computer the operation names and return it, with its `vnc`. One whose operation names no computer is a
 `MandalaError` naming the operation: read it with `client.operations.get()`.
 
 Every `APIError` carries the platform's machine-readable `code` (from the
@@ -3702,8 +3716,8 @@ the snapshot is gone, not never there.
 **The polarity is the opposite of a capture's.** A capture that fails leaves no
 row; a deletion that fails leaves one. So a `TimeoutError` here means the row was
 still listed, and the message says which of the two that is, because the remedies
-differ. Still `deleting` is a stall the platform sweeps up itself every fifteen
-minutes. Still in its ordinary state is a deletion that stopped at the flatten
+differ. Still `deleting` is a deletion still running or stalled; the platform
+finishes either itself. Still in its ordinary state is a deletion that stopped at the flatten
 having destroyed nothing — the one conflict that arrives after the 202, when a
 dependent is itself being deleted — and the sweep never picks those up, so what
 finishes it is another `delete()` once that dependent has gone. Deleting a chain
@@ -4533,8 +4547,9 @@ import {
   InsufficientBalanceError,//   402 — pay as you go: the balance is too low to start
                        //           this. Add credits; a retry alone answers the
                        //           same. err.projectedMicros, err.requiredMicros.
-  ModelProviderError,  //     402 from agent()/agentOnce() — the model key's account
-                       //           refused billing; not your plan. Not a retry.
+  ModelProviderError,  //     402 from agent()/agentOnce() whose message starts
+                       //           "model API: " — the model key's account refused
+                       //           billing; not your plan. Not a retry.
   InsufficientCreditsError,// 402 from agent()/agentOnce() with no modelKey — the
                        //           account's AI credits cannot start the run;
                        //           err.topUpUrl is where to add more.
@@ -5784,7 +5799,8 @@ shell's own status, 255 when it never read one, and 1 when its output could not
 be written locally. Cancellation exits 130.
 Running `mandala` without arguments prints help and exits 2. CLI-generated output uses no
 color escapes, including with `NO_COLOR` or piped output. Guest terminal and
-foreground exec output passes through unchanged. TTY detection affects terminal
+foreground exec output passes through unchanged, except that, on a terminal,
+`terminal` leaves out the terminal queries in replayed output. TTY detection affects terminal
 presentation and whether stdin can be read without prompting.
 
 ### Interactive terminals and file copies
@@ -5798,13 +5814,23 @@ npx --package=mandala-computer mandala scp my-computer:/var/log/app.log ./app.lo
 
 `terminal` rides the platform's terminal websocket — a PTY kept alive server-side.
 Disconnecting **detaches** rather than ending it; running the same command
-reattaches and replays recent output.
+reattaches and replays recent output. Terminal queries in the replayed output,
+such as a cursor position request, are left out, so your terminal does not
+answer them into the shell.
+
+Opening a terminal does not resume a suspended computer: the command says so and
+exits 1. Start it first; stopping it instead discards its saved session.
 
 Where the shell's status cannot be had — the link dropped, another connection
 took the session, the server refused it, or the exit frame carried no readable
 code — `terminal` exits **255** and says why on stderr. It never exits 0 for a
 status it did not read, so `mandala terminal dev < build.sh && ./deploy.sh` will
 not deploy after a build whose end nobody saw.
+
+If the shell ends while input sent to it is still waiting to be delivered (a
+piped script that runs `exit` part way through, for example), `terminal` says so
+on stderr and still exits with the shell's own status. To be sure a whole script
+ran, copy it to the computer and run it there.
 
 Output waiting for stdout is limited to 16 MiB, including writes stdout has
 accepted but has not yet finished. If a
@@ -5940,8 +5966,9 @@ apply `-o` options from its own command line to a `-J` hop.
 
 `mandala ssh` never falls back to `mandala terminal`. If SSH is off for the
 computer, you have no key registered, the computer was made from a template
-that predates SSH (create a new computer), or there is no `ssh` on your PATH
-(exit 127), it exits non-zero with one line saying what to do.
+that predates SSH (create a new computer) or runs macOS, which does not support
+SSH, or there is no `ssh` on your PATH (exit 127), it exits non-zero with one
+line saying what to do.
 
 The pieces, one at a time:
 
@@ -6099,7 +6126,7 @@ is with an account-wide key: a key confined to a workspace gets a
 `PermissionDeniedError` from every `remove()` (and `add()`).
 `SshAccess` has `enabled`,
 `available`, `pending`, `keyCount`, `keysPushed` and `error`. `available` is `false` for a computer made from a template that
-predates SSH, and `null` until the computer has been asked, which happens when
+predates SSH or that runs macOS, which does not support SSH, and `null` until the computer has been asked, which happens when
 it next starts. Registering a key that is already registered is a
 `ConflictError`, unless it was registered without a signature and this add
 carries a valid one.

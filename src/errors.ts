@@ -645,8 +645,10 @@ export class AuthenticationError extends APIError {
  * trial does not allow this) and `TRIAL_CREATES_USED` (its launches are spent).
  * None clears by sending it again.
  *
- * Never raised by the agent routes: their 402 is {@link ModelProviderError}
- * on your own model key and {@link InsufficientCreditsError} on AI credits.
+ * On the agent routes this is your plan refusing to resume a computer that was
+ * suspended during an OpenAI run on your own model key. Their other 402s are
+ * {@link ModelProviderError} (the model provider's) and
+ * {@link InsufficientCreditsError} (AI credits).
  */
 export class PlanLimitError extends APIError {
   override name = 'PlanLimitError';
@@ -687,24 +689,19 @@ const INSUFFICIENT_BALANCE = 'INSUFFICIENT_BALANCE';
 
 /**
  * A failure on the agent routes that the MODEL PROVIDER answered, not Mandala:
- * a 402, and a 404 or 413 the model API answered.
+ * a 402, 404 or 413 the model API answered.
  *
- * `agent()` and `agentOnce()` raise this for a 402 where any other route would
- * raise {@link PlanLimitError}. The platform's one 402 on these routes is a
- * funded run the account's AI credits cannot start, which carries a
- * `top_up_url` and is an {@link InsufficientCreditsError} instead. Its mid-run
- * rechecks cover the credential, the role and the account's standing and
- * answer 401 or 403 with `reason: "revoked"`. Any other 402 there is the model
- * API's own status (its `billing_error`), relayed for the key you passed, so
- * the fix is on that account and not on your plan.
+ * The platform prefixes everything it relays from the model API with
+ * `model API: `, and that is what `agent()` and `agentOnce()` tell it by. A
+ * prefixed 402 is the model API's `billing_error` for the key you passed, so
+ * the fix is on that account and not on your plan; a 404 is usually a model
+ * name the provider does not know, and a 413 a request it found too large.
  *
- * They also raise it for a 404 or 413 the model API answered, where the status
- * table would give {@link NotFoundError} (no such computer) or
- * {@link TooLargeError}. The platform prefixes everything it relays from the
- * model API with `model API: `; a 404 there is usually a model name the
- * provider does not know, and a 413 a request it found too large. The
- * platform's own 404 and 413 on these routes carry no prefix and keep their
- * classes.
+ * The platform's own refusals on these routes carry no prefix and keep their
+ * classes: {@link NotFoundError}, {@link TooLargeError}, and for a 402
+ * {@link PlanLimitError}, your plan refusing to resume a computer that was
+ * suspended during an OpenAI run. A funded run the account's AI credits cannot
+ * start is a 402 carrying `top_up_url`, an {@link InsufficientCreditsError}.
  *
  * Not transient: {@link isTransient} answers false, as it does for every 402,
  * 404 and 413. {@link APIError.body} carries what the run had already spent
@@ -868,11 +865,12 @@ export type AgentRunContext = {
  *
  * - A 402 carrying `top_up_url` becomes an {@link InsufficientCreditsError}:
  *   the platform refusing a funded run the account's credits cannot start.
- * - Any other 402 becomes a {@link ModelProviderError}, never a
- *   {@link PlanLimitError}: it is the model API's `billing_error` for the
- *   account behind `X-Model-Key`. On a FUNDED run there is no such key and no
- *   account of the caller's behind one, so the same 402 stays a plain
- *   {@link APIError} with the platform's own sentence.
+ * - A 402 the model API answered (see {@link relayedFromModel}) becomes a
+ *   {@link ModelProviderError}: it is the `billing_error` for the account behind
+ *   `X-Model-Key`. An unprefixed one is the platform's own, the plan refusing to
+ *   resume a computer suspended during an OpenAI run, and is returned unchanged
+ *   as {@link PlanLimitError}. On a FUNDED run a 402 without `top_up_url` is a
+ *   plain {@link APIError} with the platform's own sentence.
  * - On a funded run, a 401, 403, 404 or 413 reported as
  *   `Mandala AI is unavailable` — the platform's AI service failing over its
  *   provider's status — is a plain {@link APIError} too, not the class that
@@ -939,7 +937,7 @@ export function agentRouteError(err: APIError, stepsSeen = 0, run: AgentRunConte
     // A funded 402 without `top_up_url` is this whatever it says: no plan
     // limit refuses inside a run, and there is no key of the caller's to bill.
     rebuilt = new APIError(err.message, err.status, err.body, err.retryAfterMs, metadata);
-  } else if (err.status === 402) {
+  } else if (err.status === 402 && relayedFromModel(err)) {
     rebuilt = new ModelProviderError(
       `${MODEL_BILLING_MESSAGE}: ${err.message}`,
       err.status,
@@ -1977,15 +1975,14 @@ function withoutRefusalReason(body: unknown): unknown {
  * be refused after the body has been read and the work prepared. The durable
  * write has not happened in those cases; an agent run's completed steps HAVE.
  *
- * On the agent routes a 402, 504 or 529 is the MODEL API's status for the
- * account behind `X-Model-Key` (billing, timeout, overloaded), relayed — not a
- * Mandala plan limit, which is why a 402 there is a {@link ModelProviderError},
- * and a 504 with the run's `usage` or steps a plain {@link APIError} rather than
- * a {@link GatewayTimeoutError}. The exception is a 402 carrying `top_up_url`:
- * a funded run the account's AI credits cannot start, an
- * {@link InsufficientCreditsError}, which is not transient either. So is a 404, 413 or 429 whose `error` starts
- * `model API: `: the 404 and 413 are {@link ModelProviderError}s (not
- * transient), and the 429 a {@link RateLimitError} with no budget fields. That
+ * On the agent routes a 504 or 529 is the MODEL API's status (timeout,
+ * overloaded), relayed, and a 504 with the run's `usage` or steps is a plain
+ * {@link APIError} rather than a {@link GatewayTimeoutError}. No 402 there is
+ * transient, whoever answered it: the model provider's
+ * ({@link ModelProviderError}), your plan's ({@link PlanLimitError}) or the AI
+ * credits' ({@link InsufficientCreditsError}). A 404, 413 or 429 whose `error`
+ * starts `model API: ` is the model API's too: the 404 and 413 are
+ * {@link ModelProviderError}s (not transient), and the 429 a {@link RateLimitError} with no budget fields. That
  * 429 — and on a funded run, whose provider failures carry no prefix, any 429 —
  * is transient only while the run has taken no step: once it has, the steps
  * are on the desktop and replaying the prompt would repeat them, so this

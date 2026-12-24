@@ -9,6 +9,52 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Changed
+
+- On a macOS computer `waitUntilRunning()`, `waitForGuest()` and `launch()` wait
+  up to 300,000 ms by default, because a Mac can take about five minutes to boot.
+  The defaults for other computers are unchanged.
+- `update()` refuses `name`, `idleSuspendMin` or `browserProxy` beside any other
+  setting before sending a request, and its documentation says each travels
+  alone. The platform always answered these combinations with a 400.
+- `writeFileChunk()` and `uploadFile()` with `overwrite: false` throw a 409 that
+  carries no reason as a `ConflictError` with the platform's message, no longer
+  as a `CreateOnlyConflictError` saying to treat it as final. It means the
+  chunk's offset or metadata does not match what is staged: read the upload's
+  status and resend from its offset.
+
+### Fixed
+
+- `waitUntilRunning()`, `waitForGuest()` and `launch()` throw at once when a
+  macOS computer's boot failed, instead of waiting out the timeout. `launch()`
+  resent under its key also starts a macOS computer that has since been stopped
+  or suspended, but not one whose boot it saw fail.
+- An input action or `inputBatch` called with `{ context: true }` on a macOS
+  computer no longer throws after the action was carried out. A Mac reports no
+  context, so the call resolves with `windows: null` and an `error` saying so.
+- A computer's own `clone()`, resent under its idempotency key and answered with
+  the operation rather than the computer, reads and returns the computer the
+  operation names, as `create()` and `snapshots.clone()` do.
+- A 402 from `agent()`, `agentOnce()` or a background run on your own model key
+  is a `ModelProviderError` only when its message starts with `model API: `. One
+  without it is your Mandala plan refusing to resume a computer that was
+  suspended during the run, and stays a `PlanLimitError` with the platform's
+  message.
+- The `TimeoutError` from `snapshots.delete()` no longer calls a deletion that is
+  still running stalled, or says that deleting the id again is always accepted.
+- Reattaching with `mandala terminal` no longer types your terminal's answers to
+  old queries (cursor position, device attributes, colours) into the shell. The
+  queries are left out of replayed output; output after the replay is unchanged.
+- `mandala terminal` on a suspended computer says to start it, instead of
+  suggesting a stop, which would discard its saved session. It now fails with
+  `not_running` before connecting.
+- `mandala terminal` says on stderr when the shell ended before all the input
+  sent to it was delivered. The exit status is still the shell's own.
+- `mandala terminal` no longer says that only Linux computers have terminals: a
+  macOS computer has one, and a Windows computer does not.
+- `mandala ssh`, `mandala ssh --setup` and `mandala ssh-access` say that a macOS
+  computer does not support SSH, instead of advising to create a new computer.
+
 ## [0.36.2] - 2026-12-20
 
 No changes to this package. Released alongside the Python SDK 0.36.2 so the

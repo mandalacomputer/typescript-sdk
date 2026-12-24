@@ -337,7 +337,9 @@ async function exerciseEverything(client: Client): Promise<void> {
   await c.moveToWorkspace('wsp-0123456789ab');
   await c.moveToWorkspace(null);
   await c.update({ cpu: 4 });
-  await c.update({ name: 'resized', ramMb: 8192, diskGb: 80, idleSuspendMin: 30 });
+  await c.update({ name: 'resized' });
+  await c.update({ ramMb: 8192, diskGb: 80 });
+  await c.update({ idleSuspendMin: 30 });
   await c.update({ browserProxy: { server: 'socks5://127.0.0.1:1080' } });
   await c.update({ browserProxy: null });
   await c.update({ egressProxy: { server: 'socks5://proxy.example.com:1080' } });

@@ -1022,9 +1022,12 @@ export const unprovenMessage = (key: SshKey, reason: string | undefined, setup: 
 // --- commands -------------------------------------------------------------
 
 const terminalHint = (target: string) =>
-  `or use "mandala terminal ${shellWord(target)}" for a shell without a key`;
-const predates = (label: string) =>
-  `${label} was made from a template that predates SSH; create a new computer to use SSH`;
+  `use "mandala terminal ${shellWord(target)}" for a shell without a key`;
+/** Why a computer whose `available` is false cannot run SSH, and the fix where there is one. */
+const cannotRunSsh = (label: string, os: string) =>
+  os === 'macos'
+    ? `${label} runs macOS, which does not support SSH`
+    : `${label} was made from a template that predates SSH; create a new computer to use SSH`;
 
 /** `mandala ssh <computer> [ssh-args…]`. Returns ssh's exit status. */
 export async function sshConnect(
@@ -1052,17 +1055,20 @@ export async function sshConnect(
   const label = computer.name || computer.id;
   const access = await computer.sshAccess({ signal });
   if (access.available === false)
-    throw new CliError('ssh_unavailable', `${predates(label)}, ${terminalHint(target)}`);
+    throw new CliError(
+      'ssh_unavailable',
+      `${cannotRunSsh(label, computer.os)}${computer.os === 'macos' ? ';' : ', or'} ${terminalHint(target)}`,
+    );
   if (!access.enabled)
     throw new CliError(
       'ssh_disabled',
-      `SSH is off for ${label}; run "mandala ssh --setup ${quoted}" to turn it on, ${terminalHint(target)}`,
+      `SSH is off for ${label}; run "mandala ssh --setup ${quoted}" to turn it on, or ${terminalHint(target)}`,
     );
   const keys = await client.sshKeys.list({ signal });
   if (!keys.length)
     throw new CliError(
       'ssh_no_keys',
-      `you have no SSH keys registered; run "mandala ssh --setup ${quoted}" to add one, ${terminalHint(target)}`,
+      `you have no SSH keys registered; run "mandala ssh --setup ${quoted}" to add one, or ${terminalHint(target)}`,
     );
   // Listed is not accepted: a key bound to another account is refused by this
   // account's computers, so holding only those keys would end in an
@@ -1275,7 +1281,7 @@ export async function sshSetup(
   const label = computer.name || computer.id;
   // A computer known not to run SSH gets neither a key upload nor a switch.
   if ((await computer.sshAccess({ signal })).available === false)
-    throw new CliError('ssh_unavailable', predates(label));
+    throw new CliError('ssh_unavailable', cannotRunSsh(label, computer.os));
   const {
     key: registered,
     added,
@@ -1295,7 +1301,8 @@ export async function sshSetup(
     throw new CliError('ssh_key_elsewhere', keyElsewhereMessage(registered, target));
   const access = await computer.setSshAccess(true, { signal });
   // Nothing that reads as success is printed when SSH cannot work here.
-  if (access.available === false) throw new CliError('ssh_unavailable', predates(label));
+  if (access.available === false)
+    throw new CliError('ssh_unavailable', cannotRunSsh(label, computer.os));
   if (access.error)
     throw new CliError(
       'ssh_refused',
@@ -1463,15 +1470,17 @@ export async function sshKeyRemove(
   return 0;
 }
 
-export function accessLines(label: string, access: SshAccess): string[] {
+export function accessLines(label: string, access: SshAccess, os: string): string[] {
   const lines = [`SSH is ${access.enabled ? 'on' : 'off'} for ${label}`];
-  if (access.available === false) lines.push(`  ${predates(label)}`);
+  if (access.available === false) lines.push(`  ${cannotRunSsh(label, os)}`);
   else if (access.available === null)
     lines.push(`  whether ${label} can run SSH is not known yet; it is checked at its next start`);
   if (access.enabled) lines.push(`  keys: ${access.keysPushed} of ${access.keyCount} delivered`);
   if (access.pending)
     lines.push("  pending: the computer's host has not received the current setting yet");
-  if (access.error) lines.push(`  error: ${access.error}`);
+  // On a macOS computer the error only repeats the line above.
+  if (access.error && !(os === 'macos' && access.available === false))
+    lines.push(`  error: ${access.error}`);
   return lines;
 }
 
@@ -1486,7 +1495,7 @@ export async function sshAccessCommand(
     state === undefined ? await computer.sshAccess() : await computer.setSshAccess(state === 'on');
   if (output.json) return output.result(access.raw);
   io.stdout.write(
-    `${accessLines(computer.name || computer.id, access)
+    `${accessLines(computer.name || computer.id, access, computer.os)
       .map((line) => terminalSafe(line))
       .join('\n')}\n`,
   );

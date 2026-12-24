@@ -20,6 +20,7 @@ import {
   guestDestination,
   interact,
   queueTerminalWrite,
+  ReplayQueryFilter,
   remoteSide,
   STDIN_HIGH_WATER,
   stdinBackpressure,
@@ -295,18 +296,96 @@ describe('terminal frames', () => {
   });
 });
 
+describe('ReplayQueryFilter', () => {
+  const latin1 = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1');
+  /** The text through one filter, whole and then a byte at a time. */
+  const through = (text: string): string => {
+    const bytes = Buffer.from(text, 'latin1');
+    const whole = new ReplayQueryFilter();
+    const all = latin1(whole.push(bytes)) + latin1(whole.flush());
+    const split = new ReplayQueryFilter();
+    let parts = '';
+    for (const byte of bytes) parts += latin1(split.push(Uint8Array.of(byte)));
+    expect(parts + latin1(split.flush())).toBe(all);
+    return all;
+  };
+
+  it.each([
+    ['primary device attributes', '\x1b[c'],
+    ['primary device attributes, spelled 0', '\x1b[0c'],
+    ['secondary device attributes', '\x1b[>c'],
+    ['tertiary device attributes', '\x1b[=0c'],
+    ['status', '\x1b[5n'],
+    ['cursor position', '\x1b[6n'],
+    ['extended cursor position', '\x1b[?6n'],
+    ['ANSI mode request', '\x1b[4$p'],
+    ['private mode request', '\x1b[?2026$p'],
+    ['terminal version', '\x1b[>0q'],
+    ['keyboard mode', '\x1b[?u'],
+    ['terminal parameters', '\x1b[0x'],
+    ['window size', '\x1b[18t'],
+    ['window title', '\x1b[21t'],
+    ['identify', '\x1bZ'],
+    ['enquiry', '\x05'],
+    ['a setting request', '\x1bP$qm\x1b\\'],
+    ['a termcap request', '\x1bP+q544e\x1b\\'],
+    ['a palette colour', '\x1b]4;1;?\x07'],
+    ['the background colour', '\x1b]11;?\x1b\\'],
+    ['the clipboard', '\x1b]52;c;?\x07'],
+  ])('leaves out %s', (_, query) => {
+    expect(through(`a${query}b${query}`)).toBe('ab');
+  });
+
+  it.each([
+    ['colours and movement', '\x1b[1;31mx\x1b[0m\x1b[2J\x1b[10;5H'],
+    ['mode changes', '\x1b[?1049h\x1b[?25l\x1b[?1c'],
+    ['a key-modifier setting', '\x1b[>4n\x1b[>4;1m'],
+    ['the cursor style', '\x1b[2 q'],
+    ['keyboard-mode push, pop and set', '\x1b[>1u\x1b[<u\x1b[=1u'],
+    ['title push and pop, and a resize', '\x1b[22;0t\x1b[23;0t\x1b[8;24;80t'],
+    ['a title with a question mark', '\x1b]0;what?\x07\x1b]0;?\x07'],
+    ['setting a colour or the clipboard', '\x1b]11;#000000\x07\x1b]52;c;aGk=\x1b\\'],
+    ['character sets', '\x1b(Z\x1b(B\x1b7\x1b8'],
+    ['a graphic', '\x1bPq#0;2;0;0;0~-\x1b\\'],
+    ['UTF-8', Buffer.from('é🚀').toString('latin1')],
+    ['an unfinished sequence', 'x\x1b[6'],
+    ['a sequence cut off by another', '\x1b]0;t\x1b[1m'],
+  ])('keeps %s', (_, text) => {
+    expect(through(text)).toBe(text);
+  });
+
+  it('finds a query straight after a sequence that was cut off', () => {
+    expect(through('\x1b[3\x1b[6nx')).toBe('\x1b[3x');
+    expect(through('\x1b]0;t\x1b[6nx')).toBe('\x1b]0;tx');
+  });
+
+  it('gives up holding a sequence that never ends, losing nothing', () => {
+    const long = `\x1b]52;c;${'A'.repeat(10_000)}`;
+    const filter = new ReplayQueryFilter();
+    const out = latin1(filter.push(Buffer.from(long, 'latin1')));
+    expect(out.length).toBeGreaterThan(4_000);
+    expect(out + latin1(filter.flush())).toBe(long);
+    expect(through(`${long}\x07\x1b[6nx`)).toBe(`${long}\x07x`);
+  });
+});
+
 describe('terminal receive/output pipeline', () => {
   const session = async (
     drive: (io: {
       socket: FakeSocket;
       stdout: EventEmitter & { write: ReturnType<typeof vi.fn> };
-      stdin: { setRawMode: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn> };
+      stdin: EventEmitter & {
+        setRawMode: ReturnType<typeof vi.fn>;
+        pause: ReturnType<typeof vi.fn>;
+      };
       diagnostic: string[];
       result: Promise<number>;
       removed: MockInstance<(type: string, ...rest: unknown[]) => void>;
     }) => Promise<void>,
     stream?: Writable,
+    options: { maxQueuedBytes?: number; replayWaitMs?: number; isTTY?: boolean } = {},
   ) => {
+    const { isTTY, ...bounds } = options;
     const savedWS = globalThis.WebSocket;
     let socket!: FakeSocket;
     globalThis.WebSocket = class extends FakeSocket {
@@ -332,6 +411,7 @@ describe('terminal receive/output pipeline', () => {
     });
     const streamWrite = stream?.write.bind(stream);
     const stdout = Object.assign(stream ?? new EventEmitter(), {
+      isTTY,
       write: vi.fn((chunk: Uint8Array, complete: () => void) => {
         if (streamWrite) return streamWrite(chunk, complete);
         stdout.once('drain', complete);
@@ -348,6 +428,7 @@ describe('terminal receive/output pipeline', () => {
       maxQueuedBytes: 8,
       drainTimeoutMs: 10,
       measureTerminal: () => undefined,
+      ...bounds,
     });
     const removed = vi.spyOn(socket, 'removeEventListener');
     try {
@@ -545,6 +626,134 @@ describe('terminal receive/output pipeline', () => {
     it('still passes on a status it did read, and says nothing extra', async () => {
       expect(await ends([{ type: 'exit', code: 3 }])).toEqual({ code: 3, said: '' });
       expect(await ends([{ type: 'exit', code: 0 }])).toEqual({ code: 0, said: '' });
+      expect(await ends([{ type: 'exit', code: 0, input_lost: false }])).toEqual({
+        code: 0,
+        said: '',
+      });
+    });
+
+    it.each([0, 7])('says so when input was lost, and still passes on exit %i', async (code) => {
+      expect(await ends([{ type: 'exit', code, input_lost: true }])).toEqual({
+        code,
+        said: 'mandala: the shell ended before all the input sent to it was delivered; the rest was discarded\n',
+      });
+    });
+  });
+
+  describe('replayed output', () => {
+    const CURSOR = '\x1b[6n';
+    const raw = (text: string) => Uint8Array.from(Buffer.from(text, 'latin1')).buffer;
+    const replay = async (
+      drive: (io: {
+        socket: FakeSocket;
+        stdin: EventEmitter;
+        written: () => string;
+        sent: string[];
+      }) => Promise<void> | void,
+      { isTTY = true, replayWaitMs = 60_000 } = {},
+    ) => {
+      let shown = '';
+      await session(
+        async ({ socket, stdin, stdout, result }) => {
+          const sent: string[] = [];
+          Object.assign(socket, {
+            readyState: 1,
+            bufferedAmount: 0,
+            send: (chunk: Uint8Array) => sent.push(Buffer.from(chunk).toString('latin1')),
+          });
+          const written = () =>
+            stdout.write.mock.calls
+              .map(([chunk]) => Buffer.from(chunk).toString('latin1'))
+              .join('');
+          stdout.write.mockImplementation((_chunk: Uint8Array, complete: () => void) => {
+            complete();
+            return true;
+          });
+          await drive({ socket, stdin, written, sent });
+          socket.sendRaw(JSON.stringify({ type: 'exit', code: 0 }));
+          socket.emitClose();
+          expect(await result).toBe(0);
+          shown = written();
+        },
+        undefined,
+        { maxQueuedBytes: 1 << 20, replayWaitMs, isTTY },
+      );
+      return shown;
+    };
+    const mark = (socket: FakeSocket, type: string) => socket.sendRaw(JSON.stringify({ type }));
+
+    it('leaves out the queries, and passes the same ones once the replay has ended', async () => {
+      const shown = await replay(({ socket }) => {
+        mark(socket, 'replaying');
+        socket.sendRaw(raw(`\x1b[31mred${CURSOR}\x1b[0m`));
+        // Split across two frames.
+        socket.sendRaw(raw('a\x1b['));
+        socket.sendRaw(raw('6nb'));
+        mark(socket, 'replayed');
+        socket.sendRaw(raw(`live${CURSOR}`));
+      });
+      expect(shown).toBe(`\x1b[31mred\x1b[0mablive${CURSOR}`);
+    });
+
+    it('stops filtering after replayWaitMs when nothing marks the replay', async () => {
+      const shown = await replay(
+        async ({ socket, written }) => {
+          socket.sendRaw(raw(`old${CURSOR}\x1b[`));
+          expect(written()).toBe('old');
+          // The unfinished sequence held is let go when the wait ends.
+          await vi.waitFor(() => expect(written()).toBe('old\x1b['));
+          socket.sendRaw(raw(`Hnew${CURSOR}`));
+          // A marker after the wait still starts the filter again.
+          mark(socket, 'replaying');
+          socket.sendRaw(raw(`again${CURSOR}`));
+          mark(socket, 'replayed');
+        },
+        { replayWaitMs: 5 },
+      );
+      expect(shown).toBe(`old\x1b[Hnew${CURSOR}again`);
+    });
+
+    it('has no time limit once the replay is announced', async () => {
+      const shown = await replay(
+        async ({ socket }) => {
+          mark(socket, 'replaying');
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          socket.sendRaw(raw(`old${CURSOR}`));
+          mark(socket, 'replayed');
+        },
+        { replayWaitMs: 5 },
+      );
+      expect(shown).toBe('old');
+    });
+
+    it('sends keystrokes during the replay, and drops only a focus report', async () => {
+      await replay(async ({ socket, stdin, sent }) => {
+        mark(socket, 'replaying');
+        stdin.emit('data', Buffer.from('ls\r'));
+        stdin.emit('data', Buffer.from('\x1b[I'));
+        stdin.emit('data', Buffer.from('\x1b[A'));
+        expect(sent).toEqual(['ls\r', '\x1b[A']);
+        mark(socket, 'replayed');
+        await new Promise((resolve) => setImmediate(resolve));
+        stdin.emit('data', Buffer.from('\x1b[I'));
+        expect(sent).toEqual(['ls\r', '\x1b[A', '\x1b[I']);
+      });
+    });
+
+    it('writes what it held when the session ends inside the replay', async () => {
+      expect(await replay(({ socket }) => socket.sendRaw(raw('end\x1b[')))).toBe('end\x1b[');
+    });
+
+    it('leaves output that is not going to a terminal as it came', async () => {
+      const shown = await replay(
+        ({ socket }) => {
+          mark(socket, 'replaying');
+          socket.sendRaw(raw(`old${CURSOR}\x05`));
+          mark(socket, 'replayed');
+        },
+        { isTTY: false },
+      );
+      expect(shown).toBe(`old${CURSOR}\x05`);
     });
   });
 

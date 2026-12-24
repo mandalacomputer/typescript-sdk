@@ -98,6 +98,16 @@ describe('computer.inputBatch()', () => {
     expect(result.context).toBeUndefined();
   });
 
+  it('keeps what a batch did when a macOS computer reports no context', async () => {
+    const { computer } = setup(
+      onInput(() => json({ ok: true, completed: 1, results: [{ ok: true }] })),
+    );
+    const result = await (await computer()).inputBatch([{ type: 'wait' }], { context: true });
+    expect(result).toMatchObject({ ok: true, completed: 1, results: [{ ok: true }] });
+    expect(result.context?.windows).toBeNull();
+    expect(result.context?.error).toMatch(/macOS/);
+  });
+
   it('asks for the desktop after the batch with { context: true }', async () => {
     const { rec, computer } = setup();
     const result = await (await computer()).inputBatch([{ type: 'wait' }], { context: true });

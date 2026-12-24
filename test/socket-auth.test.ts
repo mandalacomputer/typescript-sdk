@@ -374,9 +374,10 @@ describe('mandala terminal', () => {
     flag: boolean | undefined,
     drive: (s: FakeSocket) => void,
     inUrl: string | null = ENCODED,
+    extra: Record<string, unknown> = {},
   ) => {
     const opened = stubGlobalSocket(drive);
-    const payload = withFlag(flag, inUrl);
+    const payload = { ...withFlag(flag, inUrl), ...extra };
     const rec = recorder((call) =>
       call.path === `/computers/${COMPUTER.name}`
         ? json({ error: 'no such computer ID' }, { status: 404 })
@@ -438,6 +439,24 @@ describe('mandala terminal', () => {
     ]);
   });
 
+  it('says to start a suspended computer, never to stop it, and opens nothing', async () => {
+    const { opened, out, code } = await terminal(true, exitAtOnce, ENCODED, {
+      status: 'suspended',
+    });
+    expect(code).toBe(1);
+    expect(opened).toEqual([]);
+    expect(out).toContain('is suspended');
+    expect(out).toContain('start it (mandala computers start vm-1)');
+    expect(out).not.toContain('stop it');
+  });
+
+  it('says a Windows computer has no terminal, without saying only Linux has', async () => {
+    const { out, code } = await terminal(true, exitAtOnce, ENCODED, { os: 'windows', vnc: null });
+    expect(code).toBe(1);
+    expect(out).toContain('is a Windows computer, which has no terminal');
+    expect(out).not.toContain('Linux');
+  });
+
   it('prints neither the credential nor its entry when the handshake fails', async () => {
     for (const inUrl of [ENCODED, null]) {
       const { out, code } = await terminal(
@@ -450,6 +469,7 @@ describe('mandala terminal', () => {
       );
       expect(code).not.toBe(0);
       expect(out).toContain('could not reach the terminal');
+      expect(out).toContain('if it is suspended or stopped, start it');
       expect(out).not.toContain('mandala.auth.');
       expect(out).not.toContain(CREDENTIAL);
       expect(out).not.toContain(ENCODED);

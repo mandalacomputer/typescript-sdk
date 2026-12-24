@@ -147,6 +147,23 @@ describe('updateBody', () => {
     expect(() => P.updateBody({ egressProxy: null, endsAt: null })).toThrow(/travels alone/);
   });
 
+  it('sends one setting at a time, and the three sizes together', () => {
+    expect(P.updateBody({ cpu: 2, ramMb: 4096, diskGb: 80 })).toEqual({
+      cpu: 2,
+      ram_mb: 4096,
+      disk_gb: 80,
+    });
+    for (const two of [
+      { name: 'renamed', idleSuspendMin: 120 },
+      { cpu: 2, idleSuspendMin: null },
+      { name: 'renamed', cpu: 2 },
+      { name: 'renamed', browserProxy: null },
+      { idleSuspendMin: 0, browserProxy: null },
+    ]) {
+      expect(() => P.updateBody(two), JSON.stringify(two)).toThrow(/travels alone/);
+    }
+  });
+
   it('refuses an empty patch and an empty name', () => {
     expect(() => P.updateBody({})).toThrow(/nothing to update/);
     expect(() => P.updateBody({ name: '  ' })).toThrow(/must not be empty/);
