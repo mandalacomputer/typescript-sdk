@@ -22,6 +22,12 @@ This is the summary you read to decide whether to upgrade.
   as a `CreateOnlyConflictError` saying to treat it as final. It means the
   chunk's offset or metadata does not match what is staged: read the upload's
   status and resend from its offset.
+- `mandala usage` and `mandala billing` no longer say to retry a degraded total:
+  usage that was written off does not come back. `mandala credits` says its
+  hourly cost leaves out macOS computers.
+- `mandala workspaces rm` without `--yes` also says that the workspace's webhook
+  subscriptions are deleted, and its help and that of `mandala secrets rm` name
+  what is lost.
 
 ### Fixed
 
@@ -118,6 +124,42 @@ This is the summary you read to decide whether to upgrade.
 - `STORAGE_OVER_PLAN` also refuses creates, clones, restarts and resumes.
 - A host's idle window can be off, so a computer may never be suspended for being
   idle unless `idleSuspendMin` is set.
+- Secrets on a macOS computer: a replaced value is not sent to a running Mac, and
+  `restart()` and `suspend()` are refused while secrets are bound, so stop it and
+  start it. Files are under `/var/run/mandala-secrets/files`, and more variable
+  names are refused. On Linux a replaced variable reaches every new `exec`, not
+  only `{ desktop: true }`.
+- `secrets.delete()`: a suspended session or memory snapshot saved while the
+  secret was bound can never be resumed or restored afterwards, even if the
+  binding was removed first, and a computer whose egress proxy signs in with the
+  secret has every new connection refused until its proxy is saved naming one
+  that exists.
+- `usage.read()`: a `degraded` window that includes written-off history stays
+  degraded, so do not poll until it is false. macOS computers are in no total,
+  and neither flag is set for it.
+- `UsagePeriod.source` can be `subscription-projected`, whose `end` is an
+  estimate, and `calendar-month` does not mean there is no subscription.
+- `credits.read()`: a downgrade lowers `grantedMicros` and can add a `clawback`
+  entry; `lotId` is always null on `debit`, `compute` and `clawback`; a day can
+  have several `compute` entries; `availableMicros` also subtracts pay-as-you-go
+  compute not yet charged; `burnMicrosPerHour` leaves out macOS computers, whose
+  daily charge `runwaySeconds` allows for.
+- `capabilities.windows` comes only from an administrator's grant, not a plan.
+- Operations: `computerId` is also null for a create or clone until its answer or
+  its host names the computer, one that failed with `lost` can later succeed, and
+  `restore_failed` is a possible code.
+- Webhooks: macOS computers send no events, and Windows computers never send
+  `window.*`, `clipboard.changed`, `computer.ready` or `process.exited`. Events
+  from inside a computer are rate limited and not sent when `data` is over 16 KiB.
+  A delivery `cursor` beginning `test:` or `body:` is not a stream position.
+- `workspaces.delete()` also deletes the webhook subscriptions confined to the
+  workspace, with their delivery records.
+- The credential gateway is open to pay as you go accounts and to stopped
+  computers, and its limits on concurrent calls, calls per minute and silent
+  answers are described.
+- Public URLs: a stopped or suspended computer's URL answers 503 and is never
+  resumed by traffic, a request ends after five minutes, and a new account's URLs
+  show a browser a warning page first.
 
 ## [0.36.2] - 2026-12-20
 

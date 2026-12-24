@@ -177,6 +177,14 @@ describe('billing', () => {
     expect(result.out).toContain('Top computers: withheld for this credential');
   });
 
+  it('does not promise that a retry recovers written-off usage', async () => {
+    const h = harness(billingRoutes({ ...USAGE, degraded: true }));
+    const result = await h.run(['billing'], false);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('written-off usage does not come back');
+    expect(result.out).not.toContain('Retry later');
+  });
+
   it('refuses a malformed usage report rather than printing defaults', async () => {
     const result = await harness(billingRoutes({ ...USAGE, degraded: 'no' })).run(['billing']);
     expect(result.code).toBe(1);

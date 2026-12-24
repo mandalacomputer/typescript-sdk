@@ -92,7 +92,7 @@ const bindingFlags = [
   }),
   flag(
     'secret-file',
-    'Bind a stored secret as a file in /run/mandala-secrets/user/files named by --path (default: its name); repeat for several. SECRET=FILE is deprecated',
+    'Bind a stored secret as a file in /run/mandala-secrets/user/files (macOS: /var/run/mandala-secrets/files) named by --path (default: its name); repeat for several. SECRET=FILE is deprecated',
     { repeatable: true },
   ),
   flag('path', 'The file the --secret-file right before it is bound as', {
@@ -773,7 +773,12 @@ export const COMMANDS: readonly Command[] = [
     ['name'],
     [secretScope],
   ),
-  command('secrets rm', 'Delete a secret by name or id', ['name'], [secretScope]),
+  command(
+    'secrets rm',
+    'Delete a secret by name or id; suspended sessions and memory snapshots that hold it are lost',
+    ['name'],
+    [secretScope],
+  ),
   command(
     'api-keys list',
     "List your API keys this key can reach (never the keys themselves); the key must be allowed to manage keys (dashboard: the key's menu → Allow managing keys)",
@@ -849,7 +854,7 @@ export const COMMANDS: readonly Command[] = [
   ),
   command(
     'workspaces rm',
-    "Delete a workspace, by name or ID, REVOKING every API key confined to it (it must hold no computers or active secrets); needs an owner's account-wide key",
+    "Delete a workspace, by name or ID, REVOKING every API key confined to it and deleting its webhook subscriptions (it must hold no computers or active secrets); needs an owner's account-wide key",
     ['workspace'],
     [bool('yes', 'Confirm the deletion and the key revocation', confirm)],
   ),

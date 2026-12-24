@@ -2713,6 +2713,11 @@ export class Usage {
    * way out. Each figure is a sum across the fleet, so a hypervisor that did not
    * answer leaves a total that is quietly short rather than an obviously missing
    * row, and those two flags are the only thing that says so.
+   *
+   * macOS computers are not in these figures: their hours, disk and snapshots
+   * are left out of every total and of `usage.computers`, and neither flag is
+   * set for it. Where a Mac is charged for on pay as you go, it is by the UTC
+   * day, as a `compute` entry in `credits.read()`.
    */
   async read(opts: UsageOptions = {}): Promise<UsageReport> {
     const data = await this.#t.json('GET', P.USAGE, {
@@ -2780,6 +2785,11 @@ export class Credits {
  *
  * `file.changed` never arrives here. It exists only because a socket nominated
  * a tree, and a subscription has nothing to nominate against.
+ *
+ * macOS computers send no webhook events at all: a subscription that names one
+ * is accepted and receives nothing for it, so poll the computer instead. Windows
+ * computers never send `window.*`, `clipboard.changed`, `computer.ready` or
+ * `process.exited`; they do send the other `computer.*` types.
  */
 export class Webhooks {
   #t: Transport;
@@ -2817,12 +2827,15 @@ export class Webhooks {
    * ```
    *
    * A paid plan or pay as you go allows ten subscriptions per account; the
-   * eleventh is a `ConflictError` naming the cap, and a trial or an account with
-   * no plan gets a `PlanLimitError`. Acknowledge each delivery with a 2xx before doing the
-   * work: an attempt is cut at ten seconds, and anything but a 2xx is tried
-   * again — eight attempts (seven retries) over about fourteen hours — before
-   * the delivery is `exhausted`, visible in {@link deliveries}. While the
-   * account is active nothing is dropped without a record; events the platform
+   * eleventh is a `ConflictError` naming the cap, and a trial or an account
+   * with no plan gets a `PlanLimitError`. Acknowledge each delivery with a 2xx
+   * before doing the work: an attempt is cut at ten seconds, and anything but a
+   * 2xx is tried again — eight attempts (seven retries) over about fourteen
+   * hours — before the delivery is `exhausted`, visible in {@link deliveries}.
+   * While the account is active nothing is dropped without a record, except
+   * events reported from inside the computer (`source: 'guest'`), which reach
+   * webhooks at a limited rate per computer and are not sent when their `data`
+   * is over 16 KiB; both still reach the event stream. Events the platform
    * reads while the account is suspended are skipped for good, with no `gap`
    * standing in for them. An endpoint that keeps failing is disabled after a
    * day; `update({ enabled: true })` starts it again.
@@ -3288,10 +3301,14 @@ export class Secrets {
    * has moved since, the answer is a {@link ConflictError} and nothing changed.
    *
    * A computer bound to it gets the new value at its next start or restart.
-   * A running one bound as a FILE, and one bound as a variable on an image
-   * that supports it, is also sent the value live — asynchronously and on a
-   * best-effort basis, so the answer does not say whether that landed; read
-   * {@link Computer.secretsPending} to find out.
+   * A running Linux one bound as a FILE, and one bound as a variable on an
+   * image that supports it (new shells and every `exec`), is also sent the
+   * value live — asynchronously and on a best-effort basis, so the answer does
+   * not say whether that landed; read {@link Computer.secretsPending} to find
+   * out. A running macOS computer is never sent a replaced value, file or
+   * variable: `stop()` it and `start()` it, because `restart()` of a Mac with
+   * secrets bound is refused with a {@link ConflictError} (reason
+   * `unsupported`).
    */
   async replace(
     secretId: string,
@@ -3312,8 +3329,16 @@ export class Secrets {
    *
    * Deleting does not recall a value already delivered, and is not refused
    * while computers are bound to it — but a computer still bound cannot be
-   * given its secrets again: its next start is refused, and a restart stops it.
-   * Remove the binding with {@link Computer.setSecrets} first.
+   * given its secrets again: its next start is refused, and a restart stops it
+   * (on macOS a restart with secrets bound is always refused). Remove the
+   * binding with {@link Computer.setSecrets} first.
+   *
+   * That does not save memory: a suspended session or memory snapshot saved
+   * while the secret was bound can never be resumed or restored after the
+   * delete. To rotate without losing a suspended session, resume the computer,
+   * bind the new secret and restart it before deleting. A computer whose egress
+   * proxy signs in with the secret has every new connection refused until its
+   * proxy is saved naming a secret that exists.
    */
   async delete(secretId: string, args: P.SecretDeleteArgs, opts: CallOptions = {}): Promise<void> {
     await this.#t.json('DELETE', P.secret(secretId), {
@@ -3683,8 +3708,8 @@ export class Workspaces {
    * Delete a workspace. Only an empty workspace can be deleted: one that still
    * holds computers or active secrets is refused with a {@link ConflictError}
    * (409) saying how many, and nothing is deleted or revoked. Move the computers
-   * to another workspace in the dashboard or delete them, and explicitly delete
-   * the active secrets before retrying.
+   * to another workspace with {@link Computer.moveToWorkspace} or delete them,
+   * and explicitly delete the active secrets before retrying.
    * An active-secret refusal has `reason: 'unsupported'` and is not retried
    * automatically. Deleted secrets do not block workspace deletion. One that a
    * computer, credential gateway or egress proxy still uses keeps counting
@@ -3693,7 +3718,11 @@ export class Workspaces {
    * platform cannot confirm the workspace is empty, the answer is an
    * `UnavailableError` (503), also with nothing deleted; try again shortly. On
    * success every API key confined to the workspace is REVOKED in the same
-   * step, whoever holds it, and the answer says how many.
+   * step, whoever holds it, and the answer says how many. Webhook subscriptions
+   * confined to the workspace (those created with a key scoped to it) are
+   * deleted in the same step, with every delivery record they hold; the answer
+   * does not count them, and account-wide subscriptions are not affected. List
+   * them first with {@link Webhooks.list} if you need to recreate them.
    */
   async delete(workspaceId: string, opts: CallOptions = {}): Promise<WorkspaceDeleted> {
     const path = P.workspace(workspaceId);
@@ -3768,9 +3797,11 @@ export class Operations {
    * ```
    *
    * Resolves on `succeeded`, and throws {@link OperationFailedError} on
-   * `failed`, carrying the platform's `code` and sentence. `pending`,
-   * `running`, and a state this client does not know yet while the operation
-   * is still live, are polled through.
+   * `failed`, carrying the platform's `code` and sentence. For a create or
+   * clone, code `lost` does not prove nothing was made: read the operation
+   * again or list computers before creating another. `pending`, `running`, and
+   * a state this client does not know yet while the operation is still live,
+   * are polled through.
    *
    * `succeeded` IS NOT A BOOTED DESKTOP. It means the platform finished its
    * step: a create or a start that succeeded has a guest that was started, not

@@ -362,6 +362,9 @@ describe('account and historical usage commands', () => {
     expect(human.out).toContain('Historical metered usage (account-wide)');
     expect(human.out).toContain(`Completeness: degraded=${degraded}; unmetered=${unmetered}`);
     expect(human.out.includes('totals may be too small')).toBe(degraded);
+    // Written-off history never comes back, so a retry is not promised to fix it.
+    expect(human.out.includes('written-off usage does not come back')).toBe(degraded);
+    expect(human.out).not.toContain('Retry later');
     expect(human.out.includes('retrying alone will not recover it')).toBe(unmetered);
     expect(human.out).toContain('Settled for billing through: none of this window');
     expect(human.out).toContain(`Measured window: ${USAGE.from} to ${USAGE.to}`);
@@ -2375,6 +2378,7 @@ describe('snapshots', () => {
     expect(result.code).toBe(1);
     expect(result.frames[0].error.code).toBe('confirmation_required');
     expect(result.frames[0].error.message).toMatch(/revokes every API key confined to it/);
+    expect(result.frames[0].error.message).toContain('deletes its webhook subscriptions');
     expect(result.frames[0].error.message).toContain('--yes');
     expect(h.rec.calls).toHaveLength(0);
   });
@@ -2906,6 +2910,22 @@ describe('AI credits and funded agent runs', () => {
     );
     expect(result.out).toContain('Older entries: mandala credits --before 41');
     expect(result.out).not.toContain('Frozen');
+  });
+
+  // The burn leaves macOS computers out and the runway allows for them, so a Mac
+  // alone reads a burn of 0 with a finite runway.
+  it('says the pay-as-you-go burn leaves macOS computers out', async () => {
+    const payg = {
+      ...CREDITS,
+      billing_mode: 'payg',
+      burn_micros_per_hour: 0,
+      runway_seconds: 7200,
+    };
+    const result = await harness(() => json(payg)).run(['credits'], false);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(
+      `Pay as you go: computers other than macOS cost $0.00 an hour now; the balance lasts ${runwayWords(7200)}\n`,
+    );
   });
 
   it('formats micros exactly', () => {

@@ -1597,12 +1597,14 @@ export class Computer {
    *
    * THREE ANSWERS AND AN ABSENCE, and none of them is to be read as another:
    *
-   * - `true` — pending: restart to deliver. Only ever true of a running or
-   *   suspended computer.
+   * - `true` — pending: restart to deliver (on a macOS computer with secrets
+   *   bound, stop it and start it; `restart()` is refused there and nothing is
+   *   replaced live). Only ever true of a running or suspended computer.
    * - `false` — the desktop holds what is bound.
    * - `null` — the platform COULD NOT CHECK (the current values could not be
    *   read, or the last delivery predates the record of the names it was made
-   *   under). Unknown, not false; a restart makes it known.
+   *   under). Unknown, not false; a restart (on macOS, a stop and a start)
+   *   makes it known.
    * - `undefined` — not reported. On a computer with no secrets bound the
    *   platform sends it only while true, so there absence means not pending; on
    *   a row that could not reach the host it means nothing at all.
@@ -1722,7 +1724,8 @@ export class Computer {
    * host does not hold yet — just after a create or a change, after the host
    * restarts, or once the secret is deleted. Every connection the computer
    * opens meanwhile is closed, never sent directly; it usually clears within
-   * seconds, and {@link waitForEgressProxy} waits on it. `false` on a computer
+   * seconds (after a delete, only once the proxy is saved naming a secret that
+   * exists), and {@link waitForEgressProxy} waits on it. `false` on a computer
    * that is not running, and on a platform that predates the field.
    */
   get egressProxyPending(): boolean {
@@ -1862,9 +1865,11 @@ export class Computer {
    * the guest — and {@link isTransient} answers true for it. `reason:
    * "unsupported"` (a computer holding secrets whose session they never
    * reached, or a host that cannot read the computer's process) clears only
-   * with a stop and a start, or a host repair by support. A 409 with no
-   * `reason` is unclassified: the guest did not say whether its secrets
-   * reached the boot it is running, and waiting does not settle it.
+   * with a stop and a start, or a host repair by support. It is also the answer
+   * for a macOS computer with secrets bound, which cannot be suspended at all:
+   * {@link stop} it instead. A 409 with no `reason` is unclassified: the guest
+   * did not say whether its secrets reached the boot it is running, and waiting
+   * does not settle it.
    *
    * An {@link UnavailableError} (503) can also mean the host does not have the
    * disk space to save this computer's memory while keeping its own reserve
@@ -1902,17 +1907,22 @@ export class Computer {
    *
    * Desktop credentials do not survive this — see {@link vnc}.
    *
-   * A computer with secrets bound has them delivered again as it comes back,
-   * and reads `running` a few seconds before they land: a command run in
+   * A macOS computer with secrets bound cannot be restarted: running or
+   * stopped, this is a `ConflictError` with reason `unsupported` that never
+   * clears by waiting. Call {@link stop} and then {@link start}, which delivers
+   * them.
+   *
+   * Any other computer with secrets bound has them delivered again as it comes
+   * back, and reads `running` a few seconds before they land: a command run in
    * between sees them unset. {@link waitForSecrets} after this waits for them
    * on a platform that reports that redelivery, as {@link secretsDelivering}
-   * true until they are applied. On one that does not, `secretsDelivering`
-   * may read false before they land, and the wait returns as soon as it does.
-   * On a platform that predates the field it is `undefined`, and the wait
-   * instead compares the receipt's generation ({@link secretsApplied}) with
-   * {@link secretsGeneration}, returning once the receipt has caught up.
-   * Either way the wait can return before the values land, so a command that
-   * must not run without its secrets checks for them itself.
+   * true until they are applied. On one that does not, `secretsDelivering` may
+   * read false before they land, and the wait returns as soon as it does. On a
+   * platform that predates the field it is `undefined`, and the wait instead
+   * compares the receipt's generation ({@link secretsApplied}) with
+   * {@link secretsGeneration}, returning once the receipt has caught up. Either way
+   * the wait can return before the values land, so a command that must not run
+   * without its secrets checks for them itself.
    */
   async restart(opts: CallOptions & IdempotencyOptions = {}): Promise<this> {
     return this.#power('restart', opts);
@@ -7049,14 +7059,16 @@ export class Computer {
   /**
    * Serve a port inside this computer on the internet.
    *
-   * The app must listen on `0.0.0.0:<port>`, not `127.0.0.1`. `public` is
-   * anyone with the link and is the default on paid plans. `private` is the
-   * default on trials, and a trial that asks for `public` gets a
-   * `PlanLimitError` (code `PUBLIC_ACCESS_REQUIRES_PLAN`). A private URL opens
-   * for a request carrying an API key of this account that has no expiry, as
-   * `Authorization: Bearer` (a workspace-confined key only on that workspace's
-   * computers, a key limited to computers only on those; a key that expires or
-   * a guest token gets a 401), or after browser sign-in through the
+   * The app must listen on `0.0.0.0:<port>`, not `127.0.0.1`. A stopped or
+   * suspended computer's URL answers 503 and traffic never resumes it, and any
+   * request still open after five minutes is ended, WebSockets included.
+   * `public` is anyone with the link and is the default on paid plans.
+   * `private` is the default on trials, and a trial that asks for `public` gets
+   * a `PlanLimitError` (code `PUBLIC_ACCESS_REQUIRES_PLAN`). A private URL
+   * opens for a request carrying an API key of this account that has no expiry,
+   * as `Authorization: Bearer` (a workspace-confined key only on that
+   * workspace's computers, a key limited to computers only on those; a key that
+   * expires or a guest token gets a 401), or after browser sign-in through the
    * dashboard's Open button; the key never reaches the app, and neither does a
    * Mandala key sent to a public URL. Creating or changing a URL with a key
    * that expires is a `PermissionDeniedError` (403), since the URL would
@@ -7160,22 +7172,25 @@ export class Computer {
    * `ANTHROPIC_API_KEY=mandala-placeholder`.
    *
    * Owners only. A computer has at most eight bindings, and a binding never
-   * changes: delete it and make another. Only plain HTTP clients are
-   * supported: no redirects or WebSocket upgrades. Answers stream as the
-   * provider sends them, server-sent events included. A request is limited to
-   * 7 MiB, an answer to 64 MiB and the call to 10 minutes. Clones
-   * do not inherit bindings, and moving the computer to another workspace or
-   * owner removes them. The platform refuses an account without an active
-   * paid plan or trial (`403`), a host whose gateway is not ready (`503`),
-   * a secret outside the computer's scope (`400`), and three
+   * changes: delete it and make another. Only plain HTTP clients are supported:
+   * no redirects or WebSocket upgrades. Answers stream as the provider sends
+   * them, server-sent events included. A request is limited to 7 MiB, an answer
+   * to 64 MiB and the call to 10 minutes. At most four calls run at once per
+   * computer and per account, and an account may make 120 a minute, at most 60
+   * of them from computers on one host; past any of these the computer gets a
+   * `429` with no `Retry-After`, so back off and retry. Once the provider has
+   * started answering, two minutes without a byte ends the call. Clones do not
+   * inherit bindings, and moving the computer to another workspace or owner
+   * removes them. The platform refuses an account that is not active or has no
+   * paid plan, trial or pay as you go (`403`), a host whose gateway is not
+   * ready (`503`), a secret outside the computer's scope (`400`), and three
    * {@link ConflictError}s (`409`): a ninth binding (no `reason`; delete one
    * first), `x-api-key` on a host that cannot send it yet
-   * (`reason: 'unsupported'`), and a computer whose owner, workspace or host is
-   * changing or that is not running (`reason: 'contention'`, which clears by
-   * itself: nothing was made, so send the same call again shortly;
-   * `isTransient()` answers true for it).
-   * Use a narrowly scoped provider key: guest code can make any call the
-   * binding allows.
+   * (`reason: 'unsupported'`), and a computer whose owner, workspace or host is changing
+   * (`reason: 'contention'`, which clears by itself: nothing was made, so send
+   * the same call again shortly; `isTransient()` answers true for it). Use a
+   * narrowly scoped provider key: guest code can make any call the binding
+   * allows.
    */
   async createCredentialGatewayBinding(
     args: P.CredentialGatewayBindingArgs,
@@ -7225,6 +7240,16 @@ export class Computer {
    * `exec` on a running computer — plain (as root) or `{ desktop: true }` —
    * see the current bound variables, a changed one within seconds; programs
    * already running keep what they started with.
+   *
+   * On a macOS computer only a start from stopped delivers: nothing is sent to
+   * a running one, and {@link restart} is refused with a {@link ConflictError}
+   * (reason `unsupported`) while any secret is bound, so {@link stop} it and
+   * {@link start} it. A binding this call removes or renames is deleted from a
+   * running Mac before the answer: new shells and `exec` no longer see it,
+   * programs already running keep what they read, and a renamed one arrives
+   * under its new name at the next start. A 503 there can mean the deletion
+   * could not be confirmed and the bindings are unchanged: send the same call
+   * again, or stop the computer.
    */
   async setSecrets(
     secrets: P.SecretBindingArgs[],

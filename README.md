@@ -1534,6 +1534,11 @@ const hook = await client.webhooks.create({
 await vault.put('mandala-webhook-secret', hook.secret);   // shown ONCE
 ```
 
+macOS computers send no webhook events at all: a subscription that names one is
+accepted and receives nothing for it, so poll the computer instead. Windows
+computers never send `window.*`, `clipboard.changed`, `computer.ready` or
+`process.exited`; they do send the other `computer.*` types.
+
 The `secret` on that answer is the only time you will see it. It is not on a
 `get` or a `list`, and `rotate()` is the only way to get another — which mints a
 new one and keeps honouring the old for 24 hours, so a receiver can switch over
@@ -1616,16 +1621,19 @@ Timestamp verification alone does not prevent processing retries twice.
 **Acknowledge with a 2xx before doing the work.** An attempt is cut at ten
 seconds and counted as a failure. Anything else — a non-2xx, a timeout, a
 redirect (never followed) — is tried again, eight attempts (seven retries) over
-about fourteen hours, then the delivery is `exhausted` and visible in `deliveries()`.
-While the account is active, nothing is dropped without a record. No ordering is promised: order by `seq` per computer if you care. An
-endpoint that runs out of attempts and has accepted nothing for a day is
-disabled with `disabledReason: 'failing'`; `update(id, { enabled: true })`
-starts it fresh. When the account moves to a plan without webhooks, its
-subscriptions are disabled with `disabledReason: 'plan'` and `enabled: true` is
-refused (402). Deliveries already queued are still made, and for 24 hours so is
-`computer.stopped`, so you hear about computers stopped because the plan ended;
-choosing a plan with webhooks enables them again, oldest first, as many as the
-plan allows.
+about fourteen hours, then the delivery is `exhausted` and visible in
+`deliveries()`. While the account is active, nothing is dropped without a
+record, except events reported from inside the computer (`source: 'guest'`),
+which reach webhooks at a limited rate per computer and are not sent when their
+`data` is over 16 KiB; both still reach the event stream. No ordering is
+promised: order by `seq` per computer if you care. An endpoint that runs out of
+attempts and has accepted nothing for a day is disabled with
+`disabledReason: 'failing'`; `update(id, { enabled: true })` starts it fresh. When the account
+moves to a plan without webhooks, its subscriptions are disabled with
+`disabledReason: 'plan'` and `enabled: true` is refused (402). Deliveries
+already queued are still made, and for 24 hours so is `computer.stopped`, so you
+hear about computers stopped because the plan ended; choosing a plan with
+webhooks enables them again, oldest first, as many as the plan allows.
 
 A receiver also gets `gap` deliveries, which say events were lost, whatever
 `events` filters on: read on from the computer's event stream with `since:` the
@@ -1680,20 +1688,23 @@ its own: an owner or member enables it with `update({ enabled: true })`.
 `unreachable`, `tls`, `redirect`, `address refused`, `status 503` and so on —
 and an **open set**: show it, do not switch on it.
 
-`cursor` on every delivery — and on the event body itself — is the bridge back
-to the stream: a job woken by `process.exited` that wants everything since can
-open the socket with `since:` that cursor. `file.changed` never arrives here; it
-exists only because a socket nominated a tree, and a subscription has nothing to
-nominate against. A paid plan or pay as you go allows ten subscriptions, and a
-trial none (402); the eleventh is a `ConflictError` naming the cap. Deleting one drops its pending deliveries with
+`cursor` on a delivery — and on the event body itself — is the bridge back to
+the stream: a job woken by `process.exited` that wants everything since can open
+the socket with `since:` that cursor (a test delivery's body has none, and a
+delivery `cursor` beginning `test:` or `body:` is not a stream position).
+`file.changed` never arrives here; it exists only because a socket nominated a
+tree, and a subscription has nothing to nominate against. A paid plan or pay as
+you go allows ten subscriptions, and a trial none (402); the eleventh is a
+`ConflictError` naming the cap. Deleting one drops its pending deliveries with
 it.
 
 ### Secrets
 
 The account keeps named values — API keys, tokens, kubeconfigs — that computers
 are bound to and receive at start, as an environment variable in the desktop
-session or as a file under `/run/mandala-secrets/user/files`. **A value goes in
-and never comes back out**: no call returns one, so keep your own copy.
+session or as a file under `/run/mandala-secrets/user/files` (on macOS,
+`/var/run/mandala-secrets/files`). **A value goes in and never comes back out**:
+no call returns one, so keep your own copy.
 
 ```ts
 const s = await client.secrets.create({ name: 'OPENAI_API_KEY', value: key });
@@ -1725,16 +1736,19 @@ and `replace` and `delete` send back the one they read: a stale one is a
 `ConflictError` that changed nothing, so read again and decide. `delete`
 requires it. Reads need the member role and writes the owner role.
 
-A replaced value reaches a running computer bound to it as a file, and — on an
-image that supports it — one bound as a variable for new shells and
-`exec(…, { desktop: true })`; programs already running keep the old value until
-a restart. That is best effort and the answer does not wait for it, so read the
-computer:
+A replaced value reaches a running Linux computer bound to it as a file, and —
+on an image that supports it — one bound as a variable for new shells and every
+`exec`, plain or `{ desktop: true }`; programs already running keep the old
+value until a restart. A running macOS computer takes no replaced value:
+`stop()` it and `start()` it (`restart()` is a `ConflictError` with reason
+`unsupported` while secrets are bound, and so is `suspend()`). A binding removed
+from a running Mac is deleted from it at once. Live delivery is best effort and
+the answer does not wait for it, so read the computer:
 
 ```ts
 await c.refresh();
 c.secretBindings;     // [{ secretId, revisionId, env } | { secretId, revisionId, file }]
-c.secretsPending;     // true: restart to deliver · false · null: could not be checked
+c.secretsPending;     // true: restart to deliver (macOS: stop, then start) · false · null: could not be checked
 c.secretsApplied;     // { generation, appliedAt, revisions } — the delivery receipt
 c.secretsError;       // why the last delivering start was stopped
 c.secretsDelivering;  // true while values are on their way in; waitForSecrets() waits on it
@@ -1748,7 +1762,13 @@ up to three times; a 503, whose outcome is unknown, is never sent again.
 `secretsPending` is `null` when the platform could not check — unknown, never
 false — and absent on a computer with nothing bound and nothing pending.
 Deleting a secret does not recall a value already delivered, and a computer
-still bound to it cannot start again until the binding is removed.
+still bound to it cannot start again until the binding is removed. Removing the
+binding does not save memory: a suspended session or memory snapshot saved while
+the secret was bound can never be resumed or restored after the delete. To
+rotate without losing a suspended session, resume the computer, bind the new
+secret and restart it before deleting. A computer whose egress proxy signs in
+with the secret has every new connection refused until its proxy is saved naming
+a secret that exists.
 
 ### Retained history and platform signals
 
@@ -3036,7 +3056,8 @@ reaches the host within seconds, for connections opened after it. While a
 running computer's host does not hold the value yet — just after a create or a
 change, after the host restarts, or once the secret is deleted —
 `egressProxyPending` is true and every connection is closed; it usually clears
-within seconds.
+within seconds, but after a delete only once the proxy is saved naming a secret
+that exists.
 
 Inside the computer a connection the proxy path refused reads as the
 destination closing it at once, so `egressProxyLastError` is where to look: its
@@ -3318,6 +3339,15 @@ or the computer runs macOS, where creating or updating one is a permanent 409
 being shown: who may open a URL is the one thing this client will not guess,
 so a newer platform's access mode needs a newer client.
 
+A URL serves a running computer. While the computer is stopped or suspended it
+answers `503`, and traffic never starts or resumes it; a port nothing listens on
+is a `503` too. The app has 100 seconds to start answering, and any request still
+open after five minutes is ended, WebSockets and event streams included, so
+clients must reconnect. For an account created in the last 14 days, a browser
+sees a warning page first; an agent driving a browser skips it by sending the
+request header `mandala-skip-warning` with any value. The API reference lists the
+size, concurrency and rate limits.
+
 From the CLI:
 
 ```sh
@@ -3370,18 +3400,23 @@ await c.exec(
 );
 ```
 
-Owners only, on an active paid plan or trial. A computer has at most eight
-bindings, and a binding never changes: `deleteCredentialGatewayBinding(id)`
-and make another. `credentialGatewayBindings()` lists them, oldest first,
-with secret ids, `authHeader`, but never values. Only plain HTTP clients are
-supported (no redirects or WebSocket upgrades). Answers stream as the provider
-sends them, server-sent events included; a request is limited to 7 MiB, an
-answer to 64 MiB and a call to 10 minutes. A failed call may still have
-reached the provider, so check before retrying. Clones do not inherit
-bindings, and moving the computer to another workspace or owner removes them.
-Guest code can make any call a binding allows, so give it a narrowly scoped
-provider key. Origins, path prefixes and methods are checked here before
-anything is sent; whether a host is public is the platform's to answer.
+Owners only, on an active paid plan, trial or pay as you go. A computer has at
+most eight bindings, and a binding never changes:
+`deleteCredentialGatewayBinding(id)` and make another.
+`credentialGatewayBindings()` lists them, oldest first, with secret ids,
+`authHeader`, but never values. Only plain HTTP clients are supported (no
+redirects or WebSocket upgrades). Answers stream as the provider sends them,
+server-sent events included; a request is limited to 7 MiB, an answer to 64 MiB
+and a call to 10 minutes. At most four calls run at once per computer and per
+account, and an account may make 120 a minute, at most 60 of them from computers
+on one host; past any of these the computer gets a `429` with no `Retry-After`,
+so back off and retry. Once the provider has started answering, two minutes
+without a byte ends the call. A failed call may still have reached the provider,
+so check before retrying. Clones do not inherit bindings, and moving the
+computer to another workspace or owner removes them. Guest code can make any
+call a binding allows, so give it a narrowly scoped provider key. Origins, path
+prefixes and methods are checked here before anything is sent; whether a host is
+public is the platform's to answer.
 
 A model key works the same way. Anthropic's API takes its key in `x-api-key`,
 so an Anthropic key binding uses `authHeader: 'x-api-key'`; Claude Code (or an
@@ -3553,15 +3588,18 @@ if (copy.operationId) {
 
 `wait` resolves on `succeeded` and throws `OperationFailedError` on `failed`,
 with the platform's `code` (`start_failed`, `build_failed`, `computer_gone`,
-`move_failed`, `resize_not_applied`, `lost`, and more may be added) and its
-sentence as `detail`. `resize_not_applied` is a move that landed at the old
-size: the computer has moved, and a plain `update` finishes the resize.
+`move_failed`, `resize_not_applied`, `restore_failed`, `lost`, and more may be
+added) and its sentence as `detail`. For a create or clone, `lost` does not
+prove nothing was made: read the operation again or list computers before
+creating another. `resize_not_applied` is a move that landed at the old size:
+the computer has moved, and a plain `update` finishes the resize.
 
-**`succeeded` is not a booted desktop.** It means the platform finished its
-step — a started guest, a copied disk, a landed move. Most operations are
-already `succeeded` when their call returns; a clone is `running` until its disk
-is copied, and a move until it lands. A macOS computer's create is `running` while
-it boots, and then `succeeded` even if the boot failed. Keep `waitForGuest` (or
+**`succeeded` is not a booted desktop.** It means the platform finished its step
+— a started guest, a copied disk, a landed move. Most operations are already
+`succeeded` when their call returns; a clone is `running` until its disk is
+copied, a restore accepted before it finished until it ends, and a move until it
+lands. A macOS computer's create is `running` while it boots, and then
+`succeeded` even if the boot failed. Keep `waitForGuest` (or
 `waitFor('computer.ready')`) for a desktop that answers; see
 [Readiness](#readiness).
 
@@ -4276,17 +4314,19 @@ const { revokedKeys } = await client.workspaces.delete(acme.id);
 Creating, renaming and deleting need an owner's account-wide key; a key confined
 to a workspace is refused them with a `PermissionDeniedError`. Deleting a
 workspace REVOKES every API key confined to it, whoever holds it, and
-`revokedKeys` says how many. Only an empty workspace can be deleted: one that
+`revokedKeys` says how many. Webhook subscriptions confined to the workspace
+(those created with a key scoped to it) are deleted in the same step, with every
+delivery record they hold; the answer does not count them, and account-wide
+subscriptions are not affected. Only an empty workspace can be deleted: one that
 still holds computers or active secrets is refused with a `ConflictError` (409)
-saying how many, and nothing is deleted or revoked. Move the computers to another
-workspace with `computer.moveToWorkspace(workspaceId)` or delete them, and
-explicitly delete the active secrets before retrying. An active-secret refusal has `reason: 'unsupported'`
-and is not retried automatically. Deleted
+saying how many, and nothing is deleted or revoked. Move the computers to
+another workspace with `computer.moveToWorkspace(workspaceId)` or delete them,
+and explicitly delete the active secrets before retrying. An active-secret
+refusal has `reason: 'unsupported'` and is not retried automatically. Deleted
 secrets do not block workspace deletion. One that a computer, credential gateway
 or egress proxy still uses keeps counting toward the account's limit of 1000
 secrets until nothing uses it; one nothing uses frees its place when it is
-deleted. If the platform cannot confirm the workspace is
-empty, the answer is an
+deleted. If the platform cannot confirm the workspace is empty, the answer is an
 `UnavailableError` (503), also with nothing deleted; try again shortly.
 
 Move an existing computer with an explicit workspace ID, or `null` to leave it
@@ -4376,15 +4416,21 @@ quietly too small.
 
 ```ts
 if (u.degraded || u.unmetered) {
-  // Short, and saying so. `degraded` clears when the host comes back;
-  // `unmetered` is a host running a daemon older than the meter and never does.
+  // Short, and saying so. `degraded`: some history could not be read (a later
+  // read may recover it) or was written off (it never clears); `unmetered`: a
+  // host running a daemon older than the meter, which retrying does not fix.
   console.warn('these totals may be low — do not treat them as complete usage');
 }
 ```
 
 This is why the call answers rather than throwing, unlike a partial listing
 below: the caveat travels in the same object, so it cannot be missed the way a
-missing row can — and one of the two shortfalls would never clear by retrying.
+missing row can — and neither shortfall is guaranteed to clear by retrying.
+
+macOS computers are not in these figures: their hours, disk and snapshots are
+left out of every total and of `usage.computers`, and neither flag is set for it.
+Where a Mac is charged for on pay as you go, it is by the UTC day, as a `compute`
+entry in `credits.read()`.
 
 Two more fields worth knowing:
 
@@ -4416,15 +4462,18 @@ while (page.nextBefore !== null) {
 ```
 
 Every amount is an integer number of USD micros (1,000,000 = $1), with the
-markup already included. `availableMicros` is the balance minus debt and the
-credits held for model calls in flight. It can be negative, and it is zero while
-`frozen` (no current plan, or a suspended account: the credits are kept and
-still expire). `grant` is this plan period's grant, or `null`. `lots` are the
-unexpired lots with something left, earliest expiry first. `entries` is one
-page of the journal: each entry's amount is unsigned, so read its direction from
-`kind` (`credit`, `debit`, `expire`, `clawback`, `debt_settle`, and on pay as you
-go `compute`), and `debtMicros` is the new debt that entry created. Both `kind`s are kept as sent, so a kind
-this version does not know arrives rather than failing the read.
+markup already included. `availableMicros` is the balance minus debt, the
+credits held for model calls in flight, and pay-as-you-go compute priced but not
+yet charged. It can be negative, and it is zero while `frozen` (no current plan,
+or a suspended account: the credits are kept and still expire). `grant` is this
+plan period's grant, or `null`. `lots` are the unexpired lots with something
+left, earliest expiry first. `entries` is one page of the journal: each entry's
+amount is unsigned, so read its direction from `kind` (`credit`, `debit`,
+`expire`, `clawback`, `debt_settle`, and on pay as you go `compute`), and
+`debtMicros` is the new debt that entry created. Moving to a smaller plan, or a
+plan ending after an upgrade in the same period, can add a `clawback` entry and
+leave debt. Both `kind`s are kept as sent, so a kind this version does not know
+arrives rather than failing the read.
 
 `before` and `limit` (1 to 100, default 50) are checked before anything is
 sent. The balances and lots are current on every page, not pinned to the first.
@@ -4434,9 +4483,11 @@ rather than a zero. A workspace-scoped key is refused with
 
 `billingMode` says how the account is billed: `subscription`, `trial`, `payg` or
 `none`, an open set, and `null` from a platform that does not send it. On pay as
-you go, `burnMicrosPerHour` is what its computers cost an hour now and
-`runwaySeconds` how long the balance lasts at that rate, `0` once it has run out.
-A positive runway does not promise a start: see `InsufficientBalanceError` below.
+you go, `burnMicrosPerHour` is what its computers cost an hour now, macOS
+computers left out (they are charged by the UTC day), and `runwaySeconds` how
+long the balance lasts with that burn and any Mac's daily charge, `0` once it
+has run out. A positive runway does not promise a start: see
+`InsufficientBalanceError` below.
 
 ### Partial listings
 
@@ -5135,26 +5186,29 @@ mandala workspaces get wsp-...             # or its name, as computers take one
 mandala workspaces members wsp-...        # needs a key not confined to a workspace
 mandala workspaces create customer-acme    # needs an owner's account-wide key
 mandala workspaces rename customer-acme customer-acme-prod
-mandala workspaces rm customer-acme-prod --yes  # revokes the keys confined to it
+mandala workspaces rm customer-acme-prod --yes  # revokes the keys confined to it, deletes its webhook subscriptions
 ```
 
 `workspaces list` shows ids, names and creation times in a table, preserving the
 platform's order. `--json` returns the full workspace objects as an array under
 `data`.
 
-`rename` and `rm` take a name or an id, as `get` does. `rm` does nothing
-without `--yes` (`confirmation_required`), because deleting a workspace revokes
-every API key confined to it; its answer's `revoked_keys` says how many. A
+`rename` and `rm` take a name or an id, as `get` does. `rm` does nothing without
+`--yes` (`confirmation_required`), because deleting a workspace revokes every
+API key confined to it; its answer's `revoked_keys` says how many. Webhook
+subscriptions confined to the workspace (those created with a key scoped to it)
+are deleted in the same step, with every delivery record they hold; the answer
+does not count them, and account-wide subscriptions are not affected. A
 workspace that still holds computers or active secrets cannot be deleted: the
 platform refuses it (`conflict`, 409) saying how many, and nothing is deleted or
-revoked. Move its computers with `computers move COMPUTER --workspace ID` or delete them,
-and explicitly delete its active secrets first. A secret refusal preserves
-`reason: "unsupported"` in `--json` output and is not retried automatically.
-Deleted secrets do not block workspace deletion. One that a computer,
-credential gateway or egress proxy still uses keeps counting toward the
-account's limit of 1000 secrets until nothing uses it; one nothing uses frees
-its place when it is deleted. An id the
-key cannot see is `not_found`, the same as one that does not exist.
+revoked. Move its computers with `computers move COMPUTER --workspace ID` or
+delete them, and explicitly delete its active secrets first. A secret refusal
+preserves `reason: "unsupported"` in `--json` output and is not retried
+automatically. Deleted secrets do not block workspace deletion. One that a
+computer, credential gateway or egress proxy still uses keeps counting toward
+the account's limit of 1000 secrets until nothing uses it; one nothing uses
+frees its place when it is deleted. An id the key cannot see is `not_found`, the
+same as one that does not exist.
 
 #### A default workspace per profile
 
@@ -5258,12 +5312,14 @@ describes the account's current billing period.
 
 Historical totals retain run hours, vCPU-hours, RAM GB-hours, disk GB-hours and
 GB-months, snapshot GB-hours and GB-months, and the per-computer breakdown.
-Check `degraded` and `unmetered` before using the numbers: both mean totals may be
-too small. A degraded read can recover on retry; retrying alone does not recover
-unmetered usage. `breakdown: false` means computer details were withheld for the
-credential, even though account totals are present. It differs from a complete
-empty breakdown. `reported_through` identifies the last UTC day settled for billing;
-the CLI emits `null` when none of the window has settled.
+Check `degraded` and `unmetered` before using the numbers: both mean totals may
+be too small. A degraded read can recover on retry, unless the window includes
+history that was written off; retrying alone does not recover unmetered usage.
+macOS computers are in none of these figures, and neither flag is set for it.
+`breakdown: false` means computer details were withheld for the credential, even
+though account totals are present. It differs from a complete empty breakdown.
+`reported_through` identifies the last UTC day settled for billing; the CLI
+emits `null` when none of the window has settled.
 
 Both commands return one finite JSON envelope with the typed SDK's fields in
 `data`, spelled in the API's snake_case (`observed_at`, `per_computer`,
@@ -5384,7 +5440,8 @@ creating and waiting in one call.
 
 `--secret SECRET` binds a secret from the store (`mandala secrets set`) as an
 environment variable in the computer's desktop session, and `--secret-file
-SECRET` as a file under `/run/mandala-secrets/user/files/`. `SECRET` is a name
+SECRET` as a file under `/run/mandala-secrets/user/files` (macOS:
+`/var/run/mandala-secrets/files`). `SECRET` is a name
 or an id in the default scope. The variable's name, or the file's name in that
 directory, is the secret's own name, or the one `--as VAR` or `--path FILE`
 gives directly after it:
@@ -5427,7 +5484,8 @@ bindings first and sends the list's `version` with the change, so a change
 made in between is refused rather than overwritten. The platform refuses a running computer's first binding (stop it
 first), and any change while a delivery or another operation holds the
 computer; its refusal is printed as it came. New values reach the desktop at
-the next start or restart.
+the next start or restart; a macOS computer with secrets bound cannot be
+restarted, so stop it and start it.
 
 `computers view` needs no VNC password: the desktop on that page is behind your
 dashboard sign-in. There is deliberately no command that prints a desktop
