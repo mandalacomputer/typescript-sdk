@@ -455,13 +455,14 @@ create arguments. For other image refusals, inspect the response before
 deciding whether to rebuild or retry.
 
 Two of those refusals never clear, and both arrive as a `400` — a bare
-`APIError` rather than the `UnavailableError` a `503` becomes, because a retry
-loop reads a `503` as an answer worth waiting for (`isTransient` says yes to
-it) and these are not. A document that builds into a family this account may
-not build into is one: no hypervisor will launch it, and what changes the
-answer is publishing a new version, not sending the create again. A document
-that builds nothing and names an account family is the other: a create is
-served only from the families that ship with the product.
+`APIError` rather than the `UnavailableError` a `503` becomes. (A create
+answered `503` may already have happened, so `isTransient` answers false for it
+too: look for the computer before sending the create again.) A document that
+builds into a family this account may not build into is one: no hypervisor will
+launch it, and what changes the answer is publishing a new version, not sending
+the create again. A document that builds nothing and names an account family is
+the other: a create is served only from the families that ship with the
+product.
 
 ### Resolution
 
