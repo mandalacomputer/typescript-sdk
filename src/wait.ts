@@ -90,7 +90,7 @@ export type WaitOptions = {
  * - {@link OriginTLSError} (525, 526) — a certificate the edge and the platform
  *   cannot agree on fails identically on every retry, so waiting one out spends
  *   the whole deadline to report the wrong cause.
- * - 524 — reached only by holding a request open past the edge's ceiling, so an
+ * - 524 — reached only by holding a request open past a proxy's ceiling, so an
  *   identical retry reproduces it at the same place. It shares
  *   {@link GatewayTimeoutError} with 504, which is worth another poll, and that
  *   is why this one status is matched by NUMBER: the type cannot separate them.

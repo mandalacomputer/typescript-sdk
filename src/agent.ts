@@ -134,7 +134,8 @@ export type AgentResult = {
    * The thread this run's exchange was kept in (OPL-6083): pass it as
    * {@link AgentArgs.threadId} to continue the conversation. Absent when the
    * run kept nothing — sent with `store: false`, or ended before it acted with
-   * no answer — and on a background run's `result`, where the run carries it
+   * no answer, or the account was at its 1000 threads with none this key could
+   * replace — and on a background run's `result`, where the run carries it
    * as {@link AgentRun.threadId}.
    */
   threadId?: string;

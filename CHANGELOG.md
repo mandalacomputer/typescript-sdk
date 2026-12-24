@@ -54,6 +54,70 @@ This is the summary you read to decide whether to upgrade.
   macOS computer has one, and a Windows computer does not.
 - `mandala ssh`, `mandala ssh --setup` and `mandala ssh-access` say that a macOS
   computer does not support SSH, instead of advising to create a new computer.
+- The message of a `GatewayTimeoutError` that names no cause no longer blames a
+  two-minute limit on the hosted API, which does not have one.
+- The timeouts of `waitUntilBuilt()` and `waitForGuest()` on a macOS computer
+  say it was booting, instead of naming only a disk copy.
+
+### Documentation
+
+- `exec()` and `agentOnce()`: the hosted API does not cut a request at about 120
+  seconds. Nothing is sent until the command or the run ends, so a proxy on your
+  side or your runtime may give up first.
+- `status`, `isBuilding`, `waitUntilBuilt()`, `create()`, `start()` and
+  `restart()`: a macOS computer reads `building` while it boots, and those calls
+  return before it has booted.
+- `snapshots.restore()` on a macOS computer: while the restored Mac boots, the
+  computer's status is `building`, not `starting` as the 0.36.0 docs said. Poll
+  while it reads `building`, for about five minutes; `stopped` or `suspended`
+  means the boot failed. A computer's status is never `starting` or `error`. A
+  Mac with secrets bound cannot be restored in place: clone the snapshot.
+- `windowAction(id, 'close')` asks the application to close the window, so the
+  window can stay open, for example behind a "save changes?" prompt. Check
+  `gone`: `false` with a `window` means it was still open. A `NotFoundError` for
+  that window on a repeated close means it has closed.
+- `exec()` and `mandala computers exec`: a Windows command must be a single line;
+  one with a line break and more text after it is refused with a 400.
+  `execBackground()` works on Linux computers only.
+- `suspend()`: a macOS computer short of disk is refused with a 507,
+  `code: "insufficient_storage"`. Nothing was saved, and a retry needs a new
+  idempotency key.
+- `clone()`: a macOS computer must be stopped first. A suspended one is refused
+  with a 409, reason `unsupported`.
+- `builds.start()`: only a `ConflictError` with `reason: "contention"` is worth
+  retrying; `"unsupported"`, such as a secret that cannot be read, is final. The
+  one-build-per-account and daily limits (`RateLimitError`), the storage-pool
+  refusal (`PlanLimitError`) and the 503 `store_not_encrypted` are described.
+- The README lists what a macOS computer refuses with `unsupported_on_macos`.
+- The never-suspend limit is Studio 1, Swarm 4, none on any other plan. The text
+  named a plan called Fleet, which is sold as Swarm.
+- `relocate()` and `mandala computers move`: leave the computer stopped until the
+  move ends. One started before the disk copy begins ends the move `failed`, with
+  nothing moved.
+- The README said `isTransient()` calls every `ConflictError` and
+  `UnavailableError` transient. It does not.
+- `Template.desktop` is always absent on a template you published, and a build
+  step's `unknown` status does not prove the step ran.
+- macOS computers: the screen size is fixed, `Snapshot.resolution` is not the
+  real screen, `snapshot()` needs the computer stopped, and `inputBatch()` stops
+  at a `screenshot` action and refuses `wait_for` checks and text that is not
+  ASCII.
+- A clone built from a snapshot's disk ends its build stopped: call `start()`.
+- `timeoutMs: 0` on a file transfer removes only this SDK's deadline. The platform
+  ends an upload over about five minutes, a download over ten, or either after 60
+  seconds with nothing moving.
+- `snapshots.delete()` can also be refused with a 503 that deleted nothing and is
+  safe to send again.
+- `createBrowserConnection()`: the CDP message, pending-command and context limits
+  that close the socket.
+- `events()` and `waitFor()` end with an error on a Windows computer, which has no
+  event stream.
+- An account keeps 1000 agent threads, and a run that cannot replace one is not
+  kept and has no `threadId`.
+- `computer.artifacts()` lists artifacts; only the CLI has no command for it.
+- `STORAGE_OVER_PLAN` also refuses creates, clones, restarts and resumes.
+- A host's idle window can be off, so a computer may never be suspended for being
+  idle unless `idleSuspendMin` is set.
 
 ## [0.36.2] - 2026-12-20
 

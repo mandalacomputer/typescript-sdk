@@ -742,7 +742,11 @@ export type CreateArgs = {
   cpu?: number;
   ramMb?: number;
   diskGb?: number;
-  /** `WIDTHxHEIGHT` or `WIDTHxHEIGHTxDEPTH`. Create-time only. */
+  /**
+   * `WIDTHxHEIGHT` or `WIDTHxHEIGHTxDEPTH`. Create-time only. Leave it out for a
+   * macOS template, whose screen size is fixed: a plain `WIDTHxHEIGHT` is
+   * ignored and one with a depth is refused with a 400.
+   */
   resolution?: string;
   /** Boot it immediately. True by default. */
   start?: boolean;
@@ -1297,8 +1301,10 @@ export type UpdateArgs = {
    *
    * `0` means never suspend: no idle suspend and no eviction under memory
    * pressure. How many computers may be pinned that way is capped by the plan
-   * (Solo 0, Studio 1, Fleet 4), and pinning one past the cap is a
-   * `PlanLimitError` (402).
+   * (Studio 1, Swarm 4, none on any other plan), and pinning one past the cap
+   * is a `PlanLimitError` (402). A computer kept awake only by background
+   * commands for more than an hour uses one of the same slots, after the
+   * pinned ones.
    *
    * `null` follows the host's own window. Meaningful, so it survives the
    * undefined filter — which is why this is `number | null` and absent means

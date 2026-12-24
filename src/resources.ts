@@ -213,8 +213,8 @@ export type CallOptions = { signal?: AbortSignal };
  * computer, or the operation with `operations.get(err.operationId)` or
  * `operations.list({ idempotencyKey })`. A `5xx` that names none may have been
  * refused before it was sent anywhere, which releases the key, and a resend is
- * carried out. One made in front of the platform (such as a `524` from the
- * edge) can arrive while the first call is still running: a resend then
+ * carried out. One made in front of the platform (such as a `504` from a
+ * proxy) can arrive while the first call is still running: a resend then
  * answers `ConflictError` with `code: "idempotency_in_progress"`, and that
  * call's own answer once it has ended. Resending the same call under the same
  * key is safe after ANY `5xx`. Keys are kept per credential scope.
@@ -232,9 +232,10 @@ export type IdempotencyOptions = { idempotencyKey?: string };
 export type SnapshotCloneOptions = CallOptions &
   IdempotencyOptions & {
     /**
-     * `false` builds the new computer from the snapshot's disk alone: a fresh
-     * boot with its own network identity, the way out when the saved session is
-     * what is broken. Defaults to `true`, which resumes the session.
+     * `false` builds the new computer from the snapshot's disk alone, with its
+     * own network identity: it ends its build stopped, and boots fresh when you
+     * start it. The way out when the saved session is what is broken. Defaults
+     * to `true`, which resumes the session.
      */
     memory?: boolean;
     /**
@@ -360,7 +361,8 @@ export class Computers {
    * choice: the screen is part of the machine QEMU builds, so changing it needs
    * a new one. Pick it deliberately if a model is going to drive this desktop —
    * computer-use accuracy is resolution-sensitive, and every coordinate the
-   * model produces is in this space.
+   * model produces is in this space. On a macOS template it cannot be chosen;
+   * see {@link P.CreateArgs.resolution}.
    *
    * Returns as soon as the API does — the machine is starting, not ready. Follow
    * with {@link Computer.waitForGuest}.
@@ -370,6 +372,14 @@ export class Computers {
    * saying what went wrong. The machine exists and consumes resources either way, so it
    * comes back rather than being thrown away with the exception — check
    * `startError` if it matters, and `start()` may work on a second attempt.
+   *
+   * On a macOS computer the answer comes once the boot has begun, with status
+   * `building`. Poll while it reads `building`, allowing about five minutes;
+   * `stopped` means the boot failed, and `startError` does not report it
+   * (without secrets it is never set; with secrets it is set only when the start
+   * itself was refused). The create's operation reads `running` during the boot
+   * and then `succeeded` even if the boot failed. Confirm with a short exec
+   * before relying on it.
    */
   async create(
     args: P.CreateArgs = {},
@@ -854,10 +864,9 @@ export class Computers {
  * flattening, the index commit and the walk over the local files and the bucket
  * objects all happen after the request and the number belongs on the loop that
  * watches them. As a request budget it was this client's ordinary 60 seconds,
- * which a multi-gigabyte snapshot ran straight past in testing — and widening it
- * buys only until the proxy in front of `app.mandala.computer` gives up at about
- * two minutes, whatever the client says (OPL-4563). A wait made of many short
- * listings has nothing for a proxy to abandon.
+ * which a multi-gigabyte snapshot ran straight past in testing — and however wide
+ * it is, a proxy on the way may give up on one long request (OPL-4563). A wait
+ * made of many short listings has nothing for a proxy to abandon.
  *
  * WHAT THE BUDGET HAS TO COVER IS THE CHAIN, not the size, and measurement is
  * what says so. A lone multi-gigabyte snapshot with no dependents was measured
@@ -1208,7 +1217,9 @@ export class Snapshots {
    * started: see below).
    *
    * Refused on an orphaned snapshot — {@link clone} is what works there, because
-   * a restore puts the disk back on a source that no longer exists.
+   * a restore puts the disk back on a source that no longer exists. Refused too
+   * on a macOS computer that has secrets bound ({@link ConflictError}, reason
+   * `unsupported`, nothing is changed): clone the snapshot there as well.
    *
    * Done when this returns, by default. The request asks the platform to answer
    * as soon as it has accepted the restore (`Prefer: respond-async`), since a
@@ -1221,13 +1232,13 @@ export class Snapshots {
    * finished, and this returns at once: that is what a platform that cannot
    * answer early, or that predates the preference, always does.
    *
-   * Except on a macOS computer: there the platform always answers 200, and it
-   * does so once the restored disk is in place and its boot has been started,
-   * not finished. The computer then reads `starting`, and the restore's
-   * operation already reads `succeeded`, so neither this return nor the
-   * operation proves the Mac is ready. Poll the computer (`computers.get`)
-   * while its status is `starting`, allowing about five minutes. `stopped`,
-   * `suspended` or `error` means the boot failed. A failed boot can also stay
+   * Except on a macOS computer: there an accepted restore is always answered
+   * 200, once the restored disk is in place and its boot has been started, not
+   * finished. The computer then reads `building` until that boot ends, and the
+   * restore's operation already reads `succeeded`, so neither this return nor
+   * the operation proves the Mac is ready. Poll the computer (`computers.get`)
+   * while its status is `building`, allowing about five minutes. `stopped` or
+   * `suspended` means the boot failed. A failed boot can also stay
    * `running`, so check the computer works (for example a short exec) before
    * relying on it, and never poll only until `running`.
    *
@@ -1342,6 +1353,10 @@ export class Snapshots {
    * `"building"`. Until that lands there is nothing to boot and starting it
    * throws `ConflictError`; wait with {@link Computer.waitUntilBuilt}.
    *
+   * A clone built from disk (a disk snapshot, `memory: false`, or one whose
+   * {@link Computer.memoryDropped} is true) ends its build stopped: call
+   * `start()` after `waitUntilBuilt()`.
+   *
    * `memory: false` clones a memory snapshot from its disk alone. A memory
    * snapshot of a computer that held secrets is resumed only with
    * `inheritSecrets: true`; otherwise it too is built from the disk, and the
@@ -1400,7 +1415,10 @@ export class Snapshots {
    * EVERY REFUSAL IS STILL SYNCHRONOUS and still carries the status it always
    * did: 404 for no such snapshot, {@link ConflictError} for a capture reading
    * through it, for a clone or a migration holding it, and for a deletion of
-   * this id that is already running. A 202 means the deletion started. On a
+   * this id that is already running. And {@link UnavailableError} (503) when a
+   * host that holds, or may hold, a copy of the snapshot does not answer:
+   * nothing was deleted, so send it again shortly. Repeating a snapshot delete
+   * is safe. A 202 means the deletion started. On a
    * macOS computer, deleting a snapshot still being taken (code `capturing`)
    * or being restored onto its computer (code `in_use`) is a `ConflictError`
    * with `reason: "contention"`, which ends by itself.
@@ -1916,10 +1934,30 @@ export class Builds {
    * say which (so a secret you cannot see cannot be probed for); neither is
    * worth retrying.
    *
-   * A {@link ConflictError} means a hypervisor is busy — one build runs per host
-   * at a time — or that a secret's value could not be read just now, rather than
-   * that anything is wrong with the document, and is worth retrying. So is a
-   * `503` for secrets not being available on the platform yet.
+   * NOT EVERY {@link ConflictError} HERE IS WORTH RETRYING; `reason` tells them
+   * apart, and {@link isTransient} reads it. `"contention"` means every builder
+   * is busy with another build or has no room for one: nothing is wrong with the
+   * document and it is worth retrying, though a build can hold a builder for up
+   * to about 45 minutes. `"unsupported"` is final. Either a secret the document
+   * names cannot be delivered (its value cannot be read, is not text an
+   * environment variable can carry, or it was deleted or left the account-wide
+   * scope), so replace it or name another; or the builders that answered need
+   * operator recovery or hold no image of the `spec.from` parent.
+   *
+   * ONE BUILD RUNS PER ACCOUNT AT A TIME. Another started meanwhile is a
+   * {@link RateLimitError}; wait for the running one, or {@link cancel} it. So is
+   * going past the number of builds your plan allows in a rolling day, or the
+   * ceiling on build requests, which is ten times that. `retryAfterMs` carries
+   * the wait the platform suggests.
+   *
+   * A {@link PlanLimitError} means the plan does not include building, or that
+   * the build would take the account past its storage pool, which the builds it
+   * keeps count against. Waiting clears neither.
+   *
+   * A `503` that says secrets are not available, or whose `code` is
+   * `store_not_encrypted` (no builder verified as encrypting its storage is
+   * taking builds), started nothing and is worth trying again later. Any other
+   * `503` may have started a build: read {@link list} before sending it again.
    *
    * `noReuse` builds again even when an image already carries this document's
    * build digest. Identical documents normally share an image, which is what
@@ -3820,8 +3858,10 @@ export class Operations {
  * Needs the `member` role or higher: a viewer is refused with a
  * {@link PermissionDeniedError}, since a prompt is where private text ends up.
  * A key confined to a workspace sees that workspace's threads only. An account
- * keeps its 1000 most recently used threads, and a thread goes with its
- * computer.
+ * keeps 1000 threads: a new one replaces the least recently used that this key
+ * could delete, never one a schedule continues, and when there is none the run
+ * is not kept and has no `threadId`, so delete threads you no longer need. A
+ * thread goes with its computer.
  */
 export class AgentThreads {
   #t: Transport;

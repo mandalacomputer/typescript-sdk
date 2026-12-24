@@ -1785,6 +1785,17 @@ describe('what a payload cannot be allowed to mean', () => {
     expect(undescribed.gone).toBe(false);
   });
 
+  it('reads a close that left the window open', async () => {
+    const { client: c } = client((call) =>
+      /\/windows\/[^/]+$/.test(call.path)
+        ? json({ ok: true, gone: false, window: WINDOW })
+        : anyRoute(call),
+    );
+    const kept = await (await c.computers.get('vm-1')).windowAction('0x2a0002c', 'close');
+    expect(kept.gone).toBe(false);
+    expect(kept.window?.id).toBe('0x2a0002c');
+  });
+
   it('refuses an action that says the window is gone and describes it in the same body', async () => {
     // Two halves read by two different callers: one drives `result.window` and
     // keeps clicking at a window the body calls gone, the other branches on
@@ -2198,6 +2209,8 @@ describe('exec', () => {
     expect(err.message).toMatch(/proxy/);
     expect(err.message).toMatch(/outlived the request/);
     expect(err.message).toMatch(/execBackground\(\)/);
+    expect(err.message).toMatch(/sends nothing until the command ends/);
+    expect(err.message).not.toMatch(/hosted|two minutes/);
   });
 
   it('discards the proxy error page rather than truncating it into the message', async () => {
