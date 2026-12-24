@@ -56,6 +56,51 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('what a wait that ran out says about a macOS computer', () => {
+  it('waitUntilBuilt says it was booting', async () => {
+    const { client } = reading(['building']);
+    const { value } = await timed(
+      client.computers.get('vm-1').then((c) => c.waitUntilBuilt({ timeoutMs: 20_000 })),
+    );
+    expect(value).toBeInstanceOf(TimeoutError);
+    expect(String(value)).toMatch(
+      /was still booting \(or, for a clone, copying its disk\) after 20000ms/,
+    );
+    expect(String(value)).not.toMatch(/still building/);
+  });
+
+  it('waitUntilBuilt says it was booting when it last answered', async () => {
+    let reads = 0;
+    const { client } = setup(() => {
+      reads += 1;
+      return reads <= 2 ? json(mac('building')) : json({ error: 'try again' }, { status: 503 });
+    });
+    const { value } = await timed(
+      client.computers.get('vm-1').then((c) => c.waitUntilBuilt({ timeoutMs: 20_000 })),
+    );
+    expect(value).toBeInstanceOf(TimeoutError);
+    expect(String(value)).toMatch(/when it last answered it was still booting/);
+    expect(String(value)).not.toMatch(/its disk was still being copied/);
+  });
+
+  it('waitForGuest says the boot used the budget', async () => {
+    let reads = 0;
+    const { client } = setup(async () => {
+      reads += 1;
+      if (reads === 1) return json(mac('building'));
+      // Answers `running`, and the clock passes the deadline as it does.
+      vi.setSystemTime(Date.now() + 60_000);
+      return json(mac('running'));
+    });
+    const { value } = await timed(
+      client.computers.get('vm-1').then((c) => c.waitForGuest({ timeoutMs: 20_000 })),
+    );
+    expect(value).toBeInstanceOf(TimeoutError);
+    expect(String(value)).toMatch(/boot used the whole 20000ms, so its guest was never probed/);
+    expect(String(value)).not.toMatch(/disk copy/);
+  });
+});
+
 const waits = ['waitUntilRunning', 'waitForGuest'] as const;
 
 describe('a macOS boot that failed', () => {

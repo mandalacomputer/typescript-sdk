@@ -719,8 +719,12 @@ export type Template = {
    * because naming one would assert a property of an image nobody claimed.
    * Defaulting to `'x11'` here would put that assertion back on this side of
    * the wire; defaulting to `''` would answer with a display protocol that does
-   * not exist. Code that reads the absence as X11 is right today and wrong the
-   * first time a host is rolled back.
+   * not exist.
+   *
+   * It is also ALWAYS absent on a template you published, even one whose
+   * document says `spec.desktop: wayland`: read `spec.desktop` in the document
+   * `templates.get()` answers, or {@link Computer.desktop} on a computer created
+   * from it.
    *
    * READ {@link Computer.desktop} WHEN YOU HAVE A COMPUTER. A computer keeps the
    * image it was cut from while a template's version can advance, so this
@@ -1035,7 +1039,9 @@ export type BuildStep = {
    * `pending`, `running`, `done`, `failed`, or `skipped` for one an earlier
    * failure meant we never reached. `unknown` is a step whose record was lost
    * mid-build and rebuilt from the document: it ran, and what became of it
-   * cannot be recovered.
+   * cannot be recovered. It also marks the last steps of a build whose log could
+   * not be read to its end in time, which may or may not have run; if such a
+   * build fails, no step is `failed` and {@link BuildProgress.step} is `0`.
    */
   status: string;
   startedAt?: string;
@@ -1091,7 +1097,10 @@ export type BuildProgress = {
    * still the answer.
    */
   phase: string;
-  /** Which step is running, 1-based, or the one that failed. `0` before the first. */
+  /**
+   * Which step is running, 1-based, or the one that failed. `0` before the
+   * first, and on a failed build when which step failed is not known.
+   */
   step: number;
   /** How many steps there are. */
   of: number;
@@ -2005,7 +2014,9 @@ export type Snapshot = {
   diskGb: number;
   /**
    * The screen the capture was taken at, `WIDTHxHEIGHTxDEPTH`, and the
-   * coordinate space a clone of it will click in.
+   * coordinate space a clone of it will click in. Not recorded for a macOS
+   * computer's snapshot, where it always reads `1280x800x24`: read the
+   * `resolution` of the computer, or of the clone once it is running.
    */
   resolution: string;
   raw: Record<string, unknown>;
@@ -2398,6 +2409,8 @@ export type Move = {
    *   {@link Computer.update} finishes the job where it now is. Reading this as
    *   "the move failed" sends you looking for a machine that has moved.
    * - `failed` — nothing happened. The computer is where it was, untouched.
+   *   `detail` says why; one that was started before the copy began has to be
+   *   stopped before the move is asked for again.
    * - `lost` — we stopped watching. It may well have completed; read the
    *   computer.
    */
@@ -3228,8 +3241,10 @@ export function toWindowListing(rows: unknown[], what: string): GuestWindow[] {
  *
  * A named object rather than the window alone, because the platform sends one
  * and because the window is genuinely absent in two different situations —
- * `{"gone":true,"ok":true,"window":null}` after a close, verified live — and
- * {@link gone} is the only thing that tells them apart. This SDK read the body
+ * `{"gone":true,"ok":true,"window":null}` when a close closed the window, or
+ * `gone` false when the guest could not describe the result — and {@link gone}
+ * is the only thing that tells them apart. A `close` that left the window open
+ * answers `gone` false WITH the window. This SDK read the body
  * as a bare window until OPL-4176 and therefore threw on every call, close or
  * not.
  */
@@ -3244,12 +3259,14 @@ export type WindowResult = {
    */
   window?: GuestWindow;
   /**
-   * The window closed, which is what a `close` is for.
+   * The window closed. `true` means it is gone.
    *
-   * This is what separates the two outcomes that have no {@link window} to
-   * show. `true` means it is gone; `false` with no window means the action
-   * happened and the guest could not describe the result — an outcome, not a
-   * failure, and not a reason to repeat the action.
+   * `false` with no {@link window} means the action happened and the guest could
+   * not describe the result: an outcome, not a failure, and not a reason to
+   * repeat the action. `false` WITH a {@link window} after a `close` means the
+   * window was still open when the computer answered: `close` asks the
+   * application, which may be showing a prompt such as "save changes?" or may
+   * still be closing. Check the screen before sending input.
    */
   gone: boolean;
   raw: Record<string, unknown>;
@@ -5917,7 +5934,7 @@ export function toLifecycleAck(d: unknown): LifecycleAck {
  * has `running: false` and `operationId` names an operation that `succeeded`.
  * On a macOS computer that is weaker: the platform answers 200 once the
  * restored disk is in place and its boot has been started, not finished, so
- * the computer may still read `starting` and its boot can still fail. See
+ * the computer may still read `building` and its boot can still fail. See
  * {@link Snapshots.restore}.
  */
 export type RestoreAck = LifecycleAck & {
@@ -5928,7 +5945,7 @@ export type RestoreAck = LifecycleAck & {
    * pass `operationId` to `operations.wait()` — and it may still fail. With no
    * `operationId` there is nothing to wait on; read the computer instead.
    * `false` means the restore is done (on a macOS computer: the disk was
-   * replaced and its boot started; the computer may still be `starting`).
+   * replaced and its boot started; the computer may still read `building`).
    */
   running: boolean;
 };

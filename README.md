@@ -196,8 +196,11 @@ whether your account has them (see [Account quota](#account-quota)). They run
 only on pay as you go (and Internal), after an owner accepts Apple's macOS
 licence on the Billing page; otherwise starting, restoring or resuming one is
 refused with `MACOS_PLAN_REQUIRED` or `MACOS_LICENCE_REQUIRED` (see
-[Errors](#errors)). Some features are refused on macOS with
-`unsupported_on_macos`. No plan includes Windows: a Windows computer exists only
+[Errors](#errors)). On macOS these are refused with `unsupported_on_macos`,
+which never clears: `execBackground()` and `exec` with `desktop: true`,
+`update()` (rename and resize included), file transfer, windows, the clipboard,
+snapshot schedules, browser connections, the credential gateway, artifacts, SSH
+and public URLs. No plan includes Windows: a Windows computer exists only
 where Windows has been granted to your account (`capabilities.windows`),
 currently through a licensed Windows template assigned to it, and such a
 computer cannot be cloned, resized or moved. Where this README describes
@@ -363,8 +366,10 @@ const build = await client.builds.start(doc);
 const out = await client.builds.wait(build.id);
 
 if (out.status !== 'succeeded') {
+  // Not every failed build has a failed step: it may have failed before the first.
   const failed = out.steps.find((s) => s.status === 'failed');
-  console.error(`step ${failed?.n} (${failed?.kind} ${failed?.label}) failed: ${out.error}`);
+  const where = failed ? `step ${failed.n} (${failed.kind} ${failed.label})` : 'the build';
+  console.error(`${where} failed: ${out.error}`);
 }
 ```
 
@@ -376,9 +381,16 @@ Identical documents share an image, which is what makes a repeated build cheap;
 `builds.start(doc, { noReuse: true })` builds again regardless. The namespace
 and the `spec.family` both have to be yours, and either one that is not is a
 `PermissionDeniedError`; `spec.from` has to name a `system/...` template, or it
-is a `400`. A `ConflictError` means the host is busy — one build runs per host at
-a time — or that a secret's value could not be read just now, and is worth
-retrying. `builds.get(id)` is the job, `builds.progress(id)` is what it is doing
+is a `400`. A `ConflictError` is told apart by `err.reason`: `"contention"` means
+every builder is busy or has no room, and is worth retrying (a build can hold one
+for up to about 45 minutes); `"unsupported"` is final, because a secret the
+document names cannot be delivered until it is replaced, or because no builder
+that answered can take the document. `isTransient(err)` makes that distinction
+for you. One build runs per account at a time: another is a `RateLimitError`
+(`429`) until the first ends or is cancelled, and so is going past your plan's
+builds for a rolling day. A build your storage pool has no room for, or a plan
+that does not include building, is a `PlanLimitError` (`402`). `builds.get(id)`
+is the job, `builds.progress(id)` is what it is doing
 and stays readable after it has finished, and `builds.list()` is every build the
 fleet still holds a record of.
 
@@ -405,8 +417,10 @@ when the build is submitted, and a document may name at most 32
 (`templates.validate()` does not check that limit). A malformed reference is a
 `400` that says what is wrong; one that does not resolve — a workspace's
 secret, another account's, or one that was deleted — is a `400` that does not
-say which; neither is worth retrying. A `503` saying secrets are not available
-is worth retrying, like the `409` above.
+say which; neither is worth retrying. A secret that resolves but cannot be
+delivered (its value cannot be read, or is not text) is a `ConflictError` with
+`reason: "unsupported"`, final until the secret is replaced. A `503` saying
+secrets are not available is worth trying again later.
 
 For a terminal, stream it instead of polling:
 
@@ -458,6 +472,10 @@ builds, so changing it needs a new computer.
 const c = await client.computers.create({ template: 'base', resolution: '1920x1080' });
 const { width, height } = c.screen;           // what every coordinate is in
 ```
+
+On a macOS computer the screen size is fixed: leave `resolution` out (a plain
+size is ignored, one with a depth is a 400), and read `c.screen` only once the
+computer is running, because the create answer carries a placeholder.
 
 Unreachable, deleted and lost records can have no screen to report. Check
 `c.resolution` directly before reading `c.screen`; when it is empty, `c.screen`
@@ -525,7 +543,7 @@ refused if nothing has placed it yet.
 12 ms a character; text with anything else in it is typed whole by a guest
 helper using GTK Unicode composition, which works in supported Chromium GTK3 and
 Xfce Terminal setups on Linux X11 and is **refused**, not typed partially,
-elsewhere (Firefox, GTK4, Windows, Wayland). Unsupported text is refused before
+elsewhere (Firefox, GTK4, Windows, Wayland, macOS). Unsupported text is refused before
 a key is pressed; bare CR and other control characters are refused too. The
 answer's `mechanism` says how it was typed. It confirms dispatch, not that the
 application accepted the text, so check the result — and a failure part-way can
@@ -603,6 +621,11 @@ takes `settleMs` (0 to 5000) and `screenshot()`'s `width`, `scale`, `format` and
 `quality`. A batch that stops part-way carries its picture on
 `err.result.screenshot`. It costs the rate limit what a batch and a screenshot
 cost apart. A macOS computer answers only the full-size PNG.
+
+Remove `screenshot` actions before sending to a macOS computer: one stops the
+batch there with an `InputBatchError` after the actions before it ran. A
+`wait_for` check, a `back` or `forward` button, or text that is not ASCII refuses
+the whole batch there.
 
 A batch can also hold checks, which are this platform's rather than OpenAI's. A
 `wait_for` step waits for a condition and stops the batch there when it does not
@@ -760,7 +783,11 @@ const moved = await c.windowAction('0x2600003', 'move', { x: 100, y: 100 });
 console.log(moved.window?.x, moved.window?.y);          // 105, 129, probably
 
 const shut = await c.windowAction('0x2600003', 'close');
-shut.gone;                                              // true — there is no window left
+if (!shut.gone) {
+  // Not confirmed closed. With a `window`, it was still open when the computer
+  // answered: often a "save changes?" prompt. Look before you type.
+  const shot = await c.screenshot();
+}
 ```
 
 Match on `windowClass`, not `title`: the class is the application, the title is
@@ -798,10 +825,18 @@ visibly in front and silently not receiving keystrokes.
 The reply is the window *afterwards*, not an acknowledgement — window managers
 snap to their own grid, so a move to 300,200 routinely lands at 305,229 —
 wrapped in a result rather than returned bare, because two outcomes have no
-window to describe and `gone` is the only thing that separates them: `true`
-after a close, and `false` when the action happened and the guest could not
-describe what it left. The second is an outcome, not a failure, and not a reason
-to repeat the action.
+window to describe and `gone` is what separates them: `true` when the window
+closed, and `false` with no `window` when the action happened and the guest could
+not describe what it left. The second is an outcome, not a failure, and not a
+reason to repeat the action.
+
+`close` asks the application to close the window, as its close button does, so
+the application can ask whether to save first, and the window may stay open.
+`gone: false` with a `window` after a `close` means it was still open when the
+computer answered: it may be showing such a prompt, or still closing. Take a
+screenshot or call `windows()` before sending input. A `NotFoundError` saying
+`no such window on this desktop` for a close you sent again means the window has
+gone, so treat the close as done.
 
 **Two desktops answer this, and `c.desktop` says which.** `os` is `linux` for a
 Wayland guest and an X11 one alike, so it is the only field that tells them
@@ -973,6 +1008,15 @@ it then runs through Windows PowerShell. A command that expands a value into
 another program's arguments (`%TOKEN%`) puts it on that program's command line,
 so a secret is better read by the program from its environment.
 
+On Windows a command must be a single line of at most 8191 characters, because it
+runs through `cmd.exe`. A line break with more text after it, as in a multi-line
+template literal, is refused with a 400 before anything runs: join commands with
+`&` or `&&`, or upload a batch file and run it. Line breaks at the end are
+ignored. On Linux a command may span several lines.
+
+On macOS a command runs in zsh as the desktop user, and stdout and stderr are
+each cut at 4 MiB.
+
 Or call `open()` and let the SDK write that line — it picks the browser from
 what the image has installed (`firefox-esr`, then `firefox`, then `chromium`),
 quotes the URL, and detaches the launch:
@@ -998,27 +1042,17 @@ never arrived would be refused for a command it could have run.
 
 Foreground `timeoutS` must be an integer from **1 through 600 seconds**; the
 SDK rejects larger or fractional values before sending the command. Use
-`execBackground` for longer commands.
+`execBackground` for longer commands on a Linux computer. Windows and macOS
+computers do not support background commands and refuse them (`reason`
+`unsupported` and `unsupported_on_macos`), so run the command in the foreground
+there.
 
-**Hosted `exec` requests can still time out after about two minutes.**
-The HTTP budget is derived from it and the platform stretches its own deadline
-to match, but a proxy in front of the platform abandons a request that has
-produced no response for roughly that long and answers 524, which arrives as
-`GatewayTimeoutError`. Measured against `app.mandala.computer`:
-
-| command | `timeoutS` | result | wall clock |
-|---|---|---|---|
-| `sleep 110` | 230 | ok | 110.6s |
-| `sleep 130` | 300 | `GatewayTimeoutError` | 125.2s |
-
-The server's 600-second maximum does not extend this hosted proxy deadline.
-The command also survives the request that abandoned it, so the
-call after one of these often raises `ConflictError` — the guest agent still
-busy with it, which is the first failure continuing rather than a second one.
-
-So `execBackground` is not merely the tidier option past a few seconds; past two
-minutes it is the only one that works. Strictly better than backgrounding with
-`&`, which throws away the exit code and the output:
+A foreground `exec` sends nothing until the command ends or `timeoutS` runs out,
+so a proxy on your side, or your runtime (Node's built-in fetch waits 300 seconds
+for response headers), may give up first. The command keeps running, and the next
+call may raise `ConflictError` while it does. On Linux, use `execBackground` for
+anything that may take more than a minute or two. It is also strictly better than
+backgrounding with `&`, which throws away the exit code and the output:
 
 ```ts
 const job = await c.execBackground('apt-get install -y build-essential');
@@ -1444,9 +1478,9 @@ means the machine reported it about itself — every `window.*`,
 inside that guest can make those say anything.
 
 `waitFor` refuses rather than waiting out three cases. An event type *this*
-computer cannot emit: a Windows guest, or an image built without the X bindings
-the watcher needs, produces no `window.*` and no `computer.ready`, the opening
-frame says so, and `stream.eventTypes` is that list. A `waitFor('file.changed')`
+computer cannot emit: an image built without the X bindings the watcher needs
+produces no `window.*` and no `computer.ready`, the opening frame says so, and
+`stream.eventTypes` is that list. A `waitFor('file.changed')`
 with no `watch` nominated, which the advertised list alone would call reachable
 and which nothing would ever satisfy. And a computer that is suspended or
 stopped — the stream is the one part of this API that does **not** resume a
@@ -1784,7 +1818,10 @@ file goes up as the request body rather than living as one Buffer first; pass
 `contentLength` when you know it — and answers with how many bytes the platform
 says it wrote, or `undefined` if it did not say. Every transfer takes a
 `timeoutMs` for the one request, since a big file can legitimately outlive the
-default 60 seconds; `0` disables the deadline for that transfer.
+default 60 seconds; `0` disables the deadline for that transfer, on this side
+only: the platform ends an upload that takes over about five minutes, a download
+over ten, or either after 60 seconds with nothing moving. On a slow link use
+`uploadFile` (Linux) or `readFileChunks` with a smaller `chunkBytes`.
 
 An upload replaces whatever is at the path, and by default it does so in place:
 an existing file is truncated as the body starts, and a failed or cut-off upload
@@ -2063,11 +2100,11 @@ the status.
 
 `agent()` is itself the stream, read to its `done`. `agentOnce()` is the same
 run as a single non-streaming request — simpler, and worse for anything long,
-since nothing is reported until the whole run is over. **On the hosted API it
-cannot outlive about 120 seconds**: the edge cuts a non-streaming request off
-there with a body-less `524`, raised as `GatewayTimeoutError`, the run is
-stopped part-way, and its usage and steps are not reported. Use `agent()` or
-`agentStream()` for anything that may take longer. When it does answer, its
+since nothing is reported until the whole run is over. Nothing is sent until the
+run ends, so your HTTP client or a proxy on the way may give up first; the run is
+then stopped part-way and its usage and steps are lost. Use `agent()` or
+`agentStream()` for anything that may take more than a minute or two. When it
+does answer, its
 result's `stepsTaken` lists every step the run took; the streaming `done` frame
 does not carry that list, since each step arrived as its own event.
 
@@ -2106,8 +2143,11 @@ look at the desktop before you continue it.
 
 `client.agentThreads` reads and deletes them. A key needs the `member` role
 (a viewer is refused, since a prompt is where private text ends up), and a key
-confined to a workspace sees that workspace's threads. An account keeps its
-1000 most recently used threads, and a thread goes with its computer.
+confined to a workspace sees that workspace's threads. An account keeps 1000
+threads: a new one replaces the least recently used that this key could delete,
+never one a schedule continues, and when there is none the run is not kept and
+has no `threadId`, so delete threads you no longer need. A thread goes with its
+computer.
 
 ```ts
 let before: string | undefined;
@@ -2763,6 +2803,12 @@ try {
 The token is omitted from object enumeration and JSON serialization, but the
 `token` getter still returns the secret.
 
+One CDP message may be at most 16 MiB in either direction, base64 included; a
+connection may have at most 1,024 commands awaiting an answer and 64 contexts
+created with `disposeOnDetach: true`. Going past any of these closes the socket
+without a CDP error, so take a large screenshot in parts with `clip` and read a
+large PDF as a stream (`transferMode: "ReturnAsStream"`, then `IO.read`).
+
 A 503 with `reason: "contention"` and a `retryAfterMs` means the host's
 guest-agent reply pool was full: no connection was opened and no token issued.
 `isTransient()` answers `true` for it; wait the `retryAfterMs` and call
@@ -2800,13 +2846,19 @@ A suspend can be refused, and not every refusal clears by waiting. A
 reading the disk, or secrets on their way to the guest). `reason: "unsupported"`
 clears only with a stop and a start, or a host repair by support, and a 409 with
 no `reason` is unclassified. An `UnavailableError` (503) can mean the host does
-not have the disk space to save this computer's memory right now.
+not have the disk space to save this computer's memory right now. On a macOS
+computer that is a 507 instead, an `APIError` with
+`err.code === "insufficient_storage"`: nothing was paused or saved and the
+computer keeps running. Try again later under a new idempotency key (`suspend()`
+sends a fresh one unless you pass your own), since the same key answers
+`idempotency_outcome_unknown`, or stop the computer, which ends its session.
 
 `suspendNotStarted(err)` recognises a refusal made before saving began: a 400,
 409 or 503 whose body carries `suspend_outcome: "not_started"`. Nothing was
 paused or saved and the computer keeps running, so the same call may be sent
-again later under the same idempotency key. A refusal **without** it may already
-have saved the session, whatever its status: call `c.refresh()` before any other
+again later under the same idempotency key. A refusal **without** it, other than
+that 507, may already have saved the session, whatever its status: call
+`c.refresh()` before any other
 lifecycle call, because `stop()` discards a saved session.
 
 ```ts
@@ -2814,6 +2866,9 @@ try {
   await c.suspend();
 } catch (err) {
   if (suspendNotStarted(err)) { /* still running: try again later */ }
+  else if (err instanceof APIError && err.code === 'insufficient_storage') {
+    /* a Mac short of disk: still running; try again later with a new key */
+  }
   else { await c.refresh(); /* read c.isSuspended before stop() or restart() */ }
 }
 ```
@@ -2837,9 +2892,11 @@ an error quickly or a timeout slowly, and neither is a substitute for reading
 `c.status` — or `c.runningRamMb`, which is the figure they are reading. When the
 intent was to boot the computer, call ordinary `start()`.
 
-A computer can arrive here without anyone asking: its host suspends anything
-nobody has used for the host's idle window — 30 minutes by default. Input, exec
-and file transfers resume it automatically. **Screenshots deliberately do not
+A computer can arrive here without anyone asking: its host may suspend one nobody
+has used for the host's idle window. That window is set per host (30 minutes by
+default) and can be off, so do not count on it: set `idleSuspendMin`, or suspend
+or stop the computer when you are done. Input, exec and file transfers resume it
+automatically. **Screenshots deliberately do not
 count as use and do not resume it**, so a loop that only polls the screen can be
 suspended out from under itself.
 
@@ -2850,7 +2907,9 @@ await c.update({ idleSuspendMin: 120 });      // or null to follow the host
 `idleSuspendMin` is at most 10080 minutes (a week); more, or a negative number,
 is refused. `0` means never suspend — no idle suspend and no eviction under
 memory pressure — and how many computers may be pinned that way is capped by
-the plan (Solo 0, Studio 1, Fleet 4): one past the cap is a `PlanLimitError`.
+the plan (Studio 1, Swarm 4, none on any other plan): one past the cap is a
+`PlanLimitError`. A computer kept awake only by background commands for more than
+an hour uses one of the same slots, after the pinned ones.
 `idleSuspendMin` travels alone: beside any other field, a new name or size included,
 `update()` refuses it before any request.
 
@@ -3030,6 +3089,9 @@ that quietly relocates a machine.
 **The computer must be stopped**, and suspended is not stopped here — unlike a
 resize, which accepts it. A saved desktop only loads on the host that wrote it,
 so it cannot travel: resume and stop the computer, or discard the session, first.
+Leave it stopped until the move ends, so call `waitForMove()` before `start()`: if
+the computer is started before the disk copy begins, the move ends `failed` with
+nothing moved. Stop it and call `relocate()` again.
 
 **`waitForMove()` takes the move `relocate()` returned**, and that argument is
 required. A `Move` carries no id, so its `startedAt` — or an RFC3339 `startedAt`
@@ -3420,7 +3482,7 @@ From the command line, `mandala computers guest-token dev` prints the setting
 ### Readiness
 
 ```ts
-await c.waitUntilBuilt();      // a clone's disk has finished copying
+await c.waitUntilBuilt();      // a clone's disk has finished copying (or a Mac has finished booting)
 await c.waitUntilRunning();    // the VM is up — the guest OS is still booting
 await c.waitForGuest();        // something inside the guest answers
 ```
@@ -3457,9 +3519,18 @@ await copy.waitUntilBuilt();                  // default timeout is 15 minutes
 await copy.start();
 ```
 
-Until the disk lands there is nothing to boot, and starting, stopping,
+Until a clone's disk lands there is nothing to boot, and starting, stopping,
 snapshotting or cloning it throws `ConflictError`. If the copy dies,
 `buildFailed` is true and `buildError` says why — nothing will fix it on its own.
+
+A macOS computer also reads `building` (and `isBuilding` is true) while it boots,
+because its create, start and restart return once the boot has begun. Poll it, or
+call `waitUntilBuilt()`, while it reads `building`, allowing about five minutes.
+`running` normally means it booted; `stopped`, or `suspended` when it was
+resuming a session, means the boot failed, and that read does not say why. A
+failed boot can also stay `running`, so confirm with a short `exec` before relying
+on it. `start({ resumeOnly: true })` on a suspended Mac is the exception: it waits
+for the desktop, and is a `ConflictError` if it does not come up.
 
 ### Operations
 
@@ -3488,7 +3559,8 @@ size: the computer has moved, and a plain `update` finishes the resize.
 **`succeeded` is not a booted desktop.** It means the platform finished its
 step — a started guest, a copied disk, a landed move. Most operations are
 already `succeeded` when their call returns; a clone is `running` until its disk
-is copied, and a move until it lands. Keep `waitForGuest` (or
+is copied, and a move until it lands. A macOS computer's create is `running` while
+it boots, and then `succeeded` even if the boot failed. Keep `waitForGuest` (or
 `waitFor('computer.ready')`) for a desktop that answers; see
 [Readiness](#readiness).
 
@@ -3520,7 +3592,7 @@ read the computer, or its operation, to see whether it took effect —
 `client.operations.list({ idempotencyKey })`. One that names none may have been
 refused before it was sent anywhere (no host for it, a host too busy to take
 it), which releases the key, and a resend is carried out. A `5xx` made in front
-of the platform (such as a `524` from the edge) names none either, and can
+of the platform (such as a `504` from a proxy) names none either, and can
 arrive while the first call is still running: a resend then answers a
 `ConflictError` with `err.code === "idempotency_in_progress"`, and once that
 call ends, its own answer. Whichever it was, sending the same call again under
@@ -3576,7 +3648,9 @@ const live = await c.snapshot({ memory: true, name: 'before-upgrade' });
 const forked = await client.snapshots.clone(live.id, 'twin');
 await forked.waitUntilBuilt();                      // resumes, does not boot
 
-const fresh = await client.snapshots.clone(live.id, 'fresh', { memory: false });  // disk only, boots
+const fresh = await client.snapshots.clone(live.id, 'fresh', { memory: false });  // disk only: ends its build stopped
+await fresh.waitUntilBuilt();
+await fresh.start();
 ```
 
 A memory snapshot of a computer that **held secrets** is resumed only with
@@ -3605,7 +3679,9 @@ Every refusal is still immediate and still the exception it always was: a
 `ConflictError` for a capture already running or a disk still being copied, a
 `PlanLimitError` for an allowance that will not stretch, a `ConflictError` with
 reason `unavailable` (not worth retrying; start the computer first) for a
-memory snapshot of a computer that is not running.
+memory snapshot of a computer that is not running. On a macOS computer, stop it
+first: a snapshot there is of the disk only, and a running or suspended one is a
+`ConflictError` with code `not_stopped`.
 
 And an `UnavailableError` (503) while another manual capture on the account is
 being admitted, or when admission could not be confirmed — in which case the
@@ -3703,7 +3779,10 @@ is still holding objects and still counting against storage.
 Every refusal still arrives on the request and still carries the status it did:
 404 for no such snapshot, `ConflictError` for a capture reading through it, for a
 clone or migration holding it, and for a deletion of the same id already running.
-That last one is progress rather than a fault, and a second `delete()` against a
+And an `UnavailableError` (503) when a host that holds, or may hold, a copy of the
+snapshot does not answer: nothing was deleted, so send it again shortly. Repeating
+a snapshot delete is safe. A deletion already running is progress rather than a
+fault, and a second `delete()` against a
 row whose deletion stalled is accepted again and finishes the job — so a retry is
 worth making.
 
@@ -3794,11 +3873,11 @@ has finished needs no wait, and the call returns at once.
 
 On a macOS computer the platform always answers that way, and it does so once
 the restored disk is in place and its boot has been started, not finished. The
-computer then reads `starting`, and the restore's operation already reads
+computer then reads `building`, and the restore's operation already reads
 `succeeded`, so neither the return nor the operation proves the Mac is ready.
-Poll the computer (`client.computers.get`) while its status is `starting`,
-allowing about five minutes. `stopped`, `suspended` or `error` means the boot
-failed. A failed boot can also stay `running`, so check the computer works (for
+Poll the computer (`client.computers.get`) while its status is `building`,
+allowing about five minutes. `stopped` or `suspended` means the boot failed. A
+failed boot can also stay `running`, so check the computer works (for
 example a short `exec`) before relying on it, and never poll only until
 `running`.
 
@@ -3829,7 +3908,9 @@ Ctrl-C) and prints the key and the operation.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
 is what works there, because a restore puts the disk back on a source that no
-longer exists. `restoreAvailable` says whether the computer's *current* host
+longer exists. It is refused too on a macOS computer that has secrets bound
+(`ConflictError`, reason `unsupported`, nothing is changed): clone the snapshot
+there as well. `restoreAvailable` says whether the computer's *current* host
 holds a usable copy — `false` for a copy left behind on a host the computer has
 moved away from, which can still be cloned — and `computerUnreachable` means
 nobody could say whether the computer exists, so `orphaned` being false is not
@@ -4578,7 +4659,7 @@ import {
   GatewayTimeoutError, //     504/524 — a deadline passed (the platform's own, with a
                        //           structured message, or a proxy's); the work may
                        //           have happened or may carry on (not for
-                       //           agentOnce(): its 524 stops the run)
+                       //           agentOnce(): a dropped run stops)
   OriginResponseError, //     520 — it answered, unreadably; work may have happened
   OriginUnreachableError,//   521-523 — a proxy could not reach it. NOT in
                        //     `isTransient`: the outcome is unknown, not "nothing happened"
@@ -4618,10 +4699,12 @@ next step:
 | `TRIAL_CREATE_PENDING` | 409 | The trial's computer is still being created. It carries no `reason` and `isTransient` answers false, on purpose: wait for that computer. Never create again on a timer, which can make a second one and spend another launch. |
 | `TRIAL_FULL` | 503 | Every trial slot is taken and nothing was used up. `retryAfterMs` says when to ask again. |
 | `TRIAL_UNAVAILABLE` | 503 | Trials are paused and nothing was used up. It does not clear in seconds. |
-| `STORAGE_OVER_PLAN` | 402 | The account stores more than its plan includes, past the notice period after a plan change: computers cannot be started or restored until it fits. Final until then: delete computers or snapshots you no longer need, or choose a larger plan. |
+| `STORAGE_OVER_PLAN` | 402 | The account stores more than its plan includes, past the notice period after a plan change: no computer can be created, cloned, started, restarted, restored or resumed (including by a call that would wake a suspended one) until it fits. Final until then: delete computers or snapshots you no longer need, or choose a larger plan. |
 | `MACOS_LICENCE_REQUIRED` | 403 | A macOS computer on an account that has not accepted Apple's macOS licence. An owner accepts it on the Billing page; then send the call again. |
 | `MACOS_PLAN_REQUIRED` | 403 | Starting, restoring or resuming a macOS computer on a plan macOS does not run on (it runs only on pay as you go). Nothing was started. Final until the account's plan changes; a computer already running is not stopped. |
-| `store_not_encrypted` | 409 | A create, clone or build refused because new computers are made only on hosts verified as encrypting their storage, and the one it needed is not verified right now. Nothing was done and the source is unchanged; a later retry may work. |
+| `store_not_encrypted` | 409 | A create or clone refused because new computers are made only on hosts verified as encrypting their storage, and the one it needed is not verified right now. Nothing was done and the source is unchanged; a later retry may work. |
+| `store_not_encrypted` | 503 | `builds.start()`: no builder verified as encrypting its storage is taking builds right now. Nothing was sent and no build was charged; the same build may work later (an `UnavailableError` with `code` set). |
+| `insufficient_storage` | 507 | Suspending a macOS computer whose Mac has too little free disk to save the session. Nothing was saved and the computer is still running. Try again later under a new idempotency key, or stop it. |
 
 The account's policy switches (see [Account policy](#account-policy)) have
 codes of their own, all on a 403 (`PermissionDeniedError`):
@@ -4779,8 +4862,8 @@ which is why retrying unchanged can reproduce it.
 After one on an `exec()` the next call may report the guest agent busy; after
 one on a read there is nothing left behind. `err.message` carries the response's
 own message where it sent a structured one, and this SDK's explanation where the
-hop sent an empty or HTML body — which is the usual case, since a 524 is
-generated at the edge. See [Long-running commands](#long-running-commands).
+hop sent an empty or HTML body, which is the usual case for a proxy. See
+[Long-running commands](#long-running-commands).
 
 `OriginUnreachableError` covers 521-523, when a proxy could not reach the platform.
 The request usually never arrived, but that is not a guarantee: a 522 can happen
@@ -4810,8 +4893,10 @@ proxy), 504 (a platform or proxy deadline) and 520-526 (edge failures).
 That predicate is exported, so its caller may be wrapping a `create`. Several
 of these statuses leave the outcome unknown, which is how one computer becomes
 two; TLS failures require a configuration fix before retrying.
-Its default retryable classes are `ConflictError`, `RateLimitError`,
-`UnavailableError` and `ConnectionError`. It excludes `MoveRequiredError`,
+By class alone it calls only `RateLimitError` and `ConnectionError` transient. A
+`ConflictError` needs a `reason` or `code` that clears by itself (above), and an
+`UnavailableError` is transient only for a read (below) or a refusal documented as
+safe to send again. It excludes `MoveRequiredError`,
 `FileExistsError`, `CreateOnlyConflictError`, `ComputerNotRunningError` and
 `ConnectionInterruptedError` (including request timeouts), and honors recognized
 API error reasons that identify temporary or permanent failures.
@@ -5283,7 +5368,8 @@ mandala computers secrets set workbench --clear
 
 Create starts the computer by default; `--no-start` leaves it stopped. It returns
 after provisioning responds. Use `computers wait` for readiness: `built` waits
-for the disk copy, `running` waits for the VM, `guest` waits for the guest
+for the disk copy (on a macOS computer, for the boot to end), `running` waits
+for the VM, `guest` waits for the guest
 agent, `desktop` waits until the desktop session is logged in and takes
 commands (a few seconds after `guest`: an `exec --desktop` sent in between is
 refused; at once for a computer with no Linux desktop to wait on), `secrets` waits until a computer's bound secrets have reached its
@@ -5389,11 +5475,15 @@ for how to handle a preparation refusal.
 
 Exec takes `-c`/`--command` text, or else reads the command from piped stdin.
 With `-c`, stdin is never read, so a pipeline or CI step whose stdin stays open
-does not hang. It preserves the command text and rejects empty input. It does
-not prompt on a terminal. `--timeout` is a foreground execution limit in
+does not hang. It preserves the command text and rejects empty input. On a
+Windows computer the command must be a single line, so a script of several lines,
+piped or given with `-c`, is refused with a 400: join commands with `&` or `&&`,
+or upload a batch file and run it. A trailing newline is fine. It does not
+prompt on a terminal. `--timeout` is a foreground execution limit in
 **seconds**, defaults to 30, and accepts integers from 1 through 600. It cannot
 be combined with `--background`. `--cwd`, repeatable `--env NAME=VALUE`, and
-`--desktop` apply to either execution mode.
+`--desktop` apply to either execution mode. Windows and macOS computers support
+neither `--background` nor `--desktop`.
 
 Without `--json`, foreground exec writes the guest's stdout and stderr bytes to
 the corresponding local streams. With `--json`, both are inside the result:
@@ -5445,7 +5535,9 @@ are left alone unless given. It prints the move as it was accepted (`state`,
 for it to finish (`--timeout-ms`, default 15 minutes, and `--poll-ms`) and
 exits 0 only when its `state` is `done`. The other three ends exit 1 with a note:
 `moved` (it is on the new host at its OLD size; resize it again there),
-`failed` (nothing changed) and `lost` (read the computer). One move runs per
+`failed` (nothing changed; one cause is starting the computer before the copy
+began: stop it and run the command again) and `lost` (read the computer). Leave
+the computer stopped until the move ends. One move runs per
 account at a time. `moves list` prints the moves still running and those
 finished in the last day, one row per computer; `--computer` keeps one
 computer's, by name or id.
@@ -5523,12 +5615,13 @@ Snapshot create and delete wait for completion by default. Both accept
 `state: "capturing"`; deletion reports `accepted: true, waited: false`. Acceptance
 is not proof of completion. `snapshots restore` restores the specified snapshot,
 waits for it to finish (on a macOS computer, only until its boot has started:
-poll the computer while it reads `starting`), and prints the `operation_id` it
+poll the computer while it reads `building`), and prints the `operation_id` it
 recorded; it takes
 `--timeout-ms`, `--poll-ms` and `--no-wait` too, and with `--no-wait` prints
 `running: true` for a restore still under way;
 `snapshots clone SNAPSHOT --name NAME` creates a new computer from one; add `--disk-only` to build
-a memory snapshot's clone from its disk, or `--inherit-secrets` to resume one of a computer that
+a memory snapshot's clone from its disk (it ends its build stopped), or
+`--inherit-secrets` to resume one of a computer that
 held secrets (the output's `memory_dropped` says when a session did not come across). Schedule set
 takes each time flag left out (`--hour`, `--minute`, `--tz`) from the computer's current schedule,
 and uses 04:00 UTC only when the computer has no schedule; `--disabled` keeps the current window
@@ -5905,8 +5998,9 @@ any other) computer `export` refuses unless `--size` and `--sha256` are given. I
 8 MiB unless `--max-bytes` (at most 64 MiB) allows it, and `--retention-seconds`
 sets how long it is kept (a day unless set, a week at most). `download` saves the bytes only once they match the
 artifact's SHA-256, to `-o FILE` or `./ARTIFACT_ID.bin`. `rm` needs `--yes`: a
-deleted artifact cannot be read again. There is no listing — the platform keeps
-none — so keep the `artifact_id` `export` prints.
+deleted artifact cannot be read again. The CLI has no command that lists
+artifacts, so keep the `artifact_id` `export` prints; the SDK's
+`computer.artifacts()` lists what a computer holds and how full its quotas are.
 
 ### SSH access
 

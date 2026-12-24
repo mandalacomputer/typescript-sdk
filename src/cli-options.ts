@@ -224,7 +224,7 @@ export const COMMANDS: readonly Command[] = [
   ),
   command(
     'computers create',
-    'Create a computer',
+    'Create a computer (on a macOS computer it returns once the boot has started, not finished)',
     [],
     [
       name,
@@ -236,7 +236,10 @@ export const COMMANDS: readonly Command[] = [
       num('cpu', 'vCPU count'),
       num('ram-mb', 'RAM in MiB'),
       num('disk-gb', 'Disk in GiB'),
-      flag('resolution', 'WIDTHxHEIGHT or WIDTHxHEIGHTxDEPTH'),
+      flag(
+        'resolution',
+        'WIDTHxHEIGHT or WIDTHxHEIGHTxDEPTH; leave it out for a macOS template, whose screen size is fixed',
+      ),
       bool('no-start', 'Create without starting'),
       num(
         'ends-in',
@@ -284,7 +287,7 @@ export const COMMANDS: readonly Command[] = [
   command('computers get', 'Get a computer by name or ID', ['computer']),
   command(
     'computers start',
-    'Start or resume a computer',
+    'Start or resume a computer (on a macOS computer it returns once the boot has started, not finished)',
     ['computer'],
     [
       bool(
@@ -301,7 +304,12 @@ export const COMMANDS: readonly Command[] = [
     [bool('force', 'Force power off'), ...keyed],
   ),
   command('computers suspend', 'Suspend a computer', ['computer'], keyed),
-  command('computers restart', 'Restart a computer', ['computer'], keyed),
+  command(
+    'computers restart',
+    'Restart a computer (on a macOS computer it returns once the boot has started, not finished)',
+    ['computer'],
+    keyed,
+  ),
   command(
     'computers delete',
     'Delete a computer',
@@ -335,7 +343,7 @@ export const COMMANDS: readonly Command[] = [
   ),
   command(
     'computers move',
-    'Move a computer to an explicit workspace with --workspace (member/owner account-wide credential; stopped, no snapshots or secret bindings), or relocate a stopped computer to another host with --ram-mb after resize answered move_required; one host move runs per account at a time',
+    'Move a computer to an explicit workspace with --workspace (member/owner account-wide credential; stopped, no snapshots or secret bindings), or relocate a stopped computer to another host with --ram-mb after resize answered move_required (leave it stopped until the move ends, or the move can fail with nothing moved); one host move runs per account at a time',
     ['computer'],
     [
       flag('workspace', 'Destination workspace ID, or unassigned; never uses the saved default', {
@@ -563,10 +571,10 @@ export const COMMANDS: readonly Command[] = [
     [
       flag('command', 'Command text; otherwise read stdin', { alias: 'c' }),
       num('timeout', 'Foreground execution timeout in seconds', { conflicts: ['background'] }),
-      bool('background', 'Start a background command and return its handle'),
+      bool('background', 'Start a background command and return its handle (Linux computers only)'),
       flag('cwd', 'Working directory'),
       flag('env', 'NAME=VALUE; repeat for several', { repeatable: true }),
-      bool('desktop', 'Run on the desktop'),
+      bool('desktop', 'Run on the desktop (Linux computers only)'),
       bool(
         'retain-output',
         'Keep the output on the platform as a retained result, named by result_id (foreground only)',
@@ -663,9 +671,13 @@ export const COMMANDS: readonly Command[] = [
     ['snapshot'],
     [
       name,
-      bool('disk-only', "Build a memory snapshot's clone from its disk alone, booting fresh", {
-        conflicts: ['inherit-secrets'],
-      }),
+      bool(
+        'disk-only',
+        "Build a memory snapshot's clone from its disk alone; it ends its build stopped",
+        {
+          conflicts: ['inherit-secrets'],
+        },
+      ),
       bool(
         'inherit-secrets',
         'Resume a memory snapshot of a computer that held secrets; the copy holds the same credentials',

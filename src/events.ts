@@ -445,9 +445,9 @@ export type Hello = {
   /**
    * What THIS computer can emit — not everything the platform knows how to.
    *
-   * A guest with nowhere to run a watcher (a Windows one, or a Linux one whose
-   * hardware carries no terminal channel) never produces the guest half, and
-   * this list says so rather than leaving a caller waiting for something that
+   * A guest with nowhere to run a watcher (a Linux one whose hardware carries
+   * no terminal channel) never produces the guest half, and this list says so
+   * rather than leaving a caller waiting for something that
    * cannot arrive.
    */
   events: string[];

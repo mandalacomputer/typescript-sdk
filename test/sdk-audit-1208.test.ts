@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { errorForStatus, markRedirected } from '../src/errors.js';
 import {
+  APIError,
   Client,
   ConflictError,
   type CreditLotKind,
@@ -183,6 +184,20 @@ describe('suspendNotStarted', () => {
     expect(isTransient(err)).toBe(false);
   });
 
+  it('declines the 507 a macOS computer short of disk answers, which carries its code', async () => {
+    const { client: c } = client((call) =>
+      call.method === 'POST' && call.path.endsWith('/suspend')
+        ? answer(507, { error: 'too little free disk', code: 'insufficient_storage' })
+        : anyRoute(call),
+    );
+    const computer = await c.computers.get('vm-1');
+    const err = await computer.suspend().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(APIError);
+    expect((err as APIError).status).toBe(507);
+    expect((err as APIError).code).toBe('insufficient_storage');
+    expect(suspendNotStarted(err)).toBe(false);
+  });
+
   it('documents which 409s clear, the disk-space 503, and reading the computer first', () => {
     const source = readFileSync(new URL('../src/computer.ts', import.meta.url), 'utf8');
     const at = source.indexOf('  async suspend(');
@@ -194,6 +209,7 @@ describe('suspendNotStarted', () => {
       'disk space',
       'suspendNotStarted',
       'discards a saved session',
+      'insufficient_storage',
     ]) {
       expect(docblock).toContain(needle);
     }

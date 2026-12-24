@@ -870,8 +870,8 @@ const captureTimeoutText = (w: {
  * and because it is already {@link Builds.wait}'s default, this SDK's existing
  * figure for how long a platform-side image operation takes. The full half hour
  * is reachable now on every deployment, which it was not as a request budget: a
- * proxy that abandons one long request at about two minutes has nothing to
- * abandon in a wait made of many short listings (OPL-4563).
+ * proxy on the way that gives up on one long request has nothing to abandon in
+ * a wait made of many short listings (OPL-4563).
  *
  * Five seconds between polls is {@link Builds.wait}'s interval too, for its
  * reason: a capture is minutes, so this is a poll every few percent of the wait,
@@ -1063,9 +1063,14 @@ export class Computer {
    * State as of the last refresh.
    *
    * `"running"` or `"stopped"` for an ordinary computer, and `"suspended"` for
-   * one whose session has been written to disk — see {@link isSuspended}. A
-   * computer made by cloning starts as `"building"` while its disk is copied,
-   * and becomes `"build-failed"` if that copy never finished.
+   * one whose session has been written to disk — see {@link isSuspended}.
+   *
+   * `"building"` means one of two things. A computer made by cloning reads it
+   * while its disk is copied, and becomes `"build-failed"` if that copy never
+   * finished. A macOS computer reads it while it boots, after a create, a
+   * start, a restart or a snapshot restore; it then becomes `"running"`, or
+   * `"stopped"` (`"suspended"` if it was resuming a session) when the boot
+   * failed.
    *
    * `"half-removed"` is a computer whose deletion stopped part-way and took its
    * disk with it: its files were partly removed, every call that needs a disk
@@ -1113,9 +1118,10 @@ export class Computer {
    * gets its memory back, and the next {@link start} resumes the same processes
    * and the same open windows in about a second rather than booting.
    *
-   * A computer can arrive here without anyone asking. Its host suspends anything
-   * nobody has used for the host's idle window — 30 minutes by default — and
-   * input, exec and file transfers resume it automatically. **Screenshots
+   * A computer can arrive here without anyone asking. Its host may suspend one
+   * nobody has used for the host's idle window (30 minutes by default, but set
+   * per host and possibly off), and input, exec and file transfers resume it
+   * automatically. **Screenshots
    * deliberately do not count as use and do not resume it**, so a loop that only
    * polls the screen can be suspended out from under itself.
    */
@@ -1139,18 +1145,25 @@ export class Computer {
    *
    * Cleared by {@link refresh}, because it describes one start attempt rather
    * than the machine.
+   *
+   * A macOS create without secrets never sets it, and a Mac boot that fails
+   * after the create answered is never reported here: read {@link status}.
    */
   get startError(): string {
     return str(this.#data.start_error);
   }
 
   /**
-   * True while this computer's disk is still being copied.
+   * True while this computer's disk is still being copied, or, on a macOS
+   * computer, while it is booting.
    *
    * A clone returns before its disk exists, because copying one can run for
    * minutes. Until it lands there is nothing to boot, and starting, stopping,
-   * snapshotting or cloning it raises `ConflictError`. Wait with
-   * {@link waitUntilBuilt}.
+   * snapshotting or cloning it raises `ConflictError`. A macOS computer that is
+   * booting has its disk already: starting it again changes nothing, and
+   * stopping it ends the boot. Wait for either with {@link waitUntilBuilt},
+   * then read {@link status}: after a Mac's boot, `stopped` or `suspended`
+   * means it failed.
    */
   get isBuilding(): boolean {
     return this.#statusIs('building');
@@ -1298,6 +1311,9 @@ export class Computer {
    * any computer that asked for something else. A control-plane row with no
    * host status or reported geometry returns `''`; only legacy host responses
    * fall back to the default.
+   *
+   * On a macOS computer it is `"WIDTHxHEIGHT"`, with no depth, and the value in
+   * the create answer is a placeholder: read it once the computer is running.
    */
   get resolution(): string {
     return str(this.#data.resolution) || ('status' in this.#data ? DEFAULT_RESOLUTION : '');
@@ -1796,6 +1812,16 @@ export class Computer {
    * report that figure, neither refuses: they wait, and spend the whole
    * timeout. Read `status`, or {@link runningRamMb}, rather than either. Call
    * plain `start()` when the intent was to boot the computer.
+   *
+   * On a macOS computer this returns once the boot has begun, not finished, and
+   * the call's operation already reads `succeeded`, so neither proves the Mac is
+   * ready. Poll with {@link refresh} (or {@link waitUntilBuilt}) while the
+   * status is `building`, allowing about five minutes. `running` normally means
+   * it booted; `stopped`, or `suspended` when it was resuming a session, means
+   * the boot failed, and that read does not say why. A failed boot can also stay
+   * `running`, so confirm with a short exec before relying on it. `resumeOnly`
+   * on a suspended macOS computer is the exception: it waits for the desktop,
+   * and is a {@link ConflictError} if it does not come up.
    */
   async start(
     opts: { resumeOnly?: boolean } & CallOptions & IdempotencyOptions = {},
@@ -1844,12 +1870,21 @@ export class Computer {
    * disk space to save this computer's memory while keeping its own reserve
    * free.
    *
+   * On a macOS computer that refusal is a 507 instead, an {@link APIError} whose
+   * `code` is `insufficient_storage`. Nothing was paused or saved and the
+   * computer keeps running, although the body carries no `suspend_outcome` and
+   * {@link suspendNotStarted} answers false. Its idempotency key is spent: try
+   * again later under a new key (a call without `idempotencyKey` sends one),
+   * because the same key answers `409 idempotency_outcome_unknown`. Or
+   * {@link stop} the computer, which ends its session.
+   *
    * {@link suspendNotStarted} tells a refusal made before saving began (a 400,
    * 409 or 503 whose body carries `suspend_outcome: "not_started"`): nothing
    * was paused or saved, the computer keeps running, and the same call may be
-   * sent again later, under the same idempotency key. A refusal WITHOUT it may
-   * already have saved the session, whatever its status: {@link refresh} before
-   * any other lifecycle call, because {@link stop} discards a saved session.
+   * sent again later, under the same idempotency key. Any other refusal WITHOUT
+   * it, except that 507, may already have saved the session, whatever its
+   * status: {@link refresh} before any other lifecycle call, because
+   * {@link stop} discards a saved session.
    */
   async suspend(opts: CallOptions & IdempotencyOptions = {}): Promise<this> {
     return this.#power('suspend', opts);
@@ -1861,6 +1896,9 @@ export class Computer {
    * Raises `ConflictError` while a suspended session is saved, since a restart
    * would have to guess whether you meant to resume that session or throw it
    * away. Start it or stop it first.
+   *
+   * On a macOS computer this returns once the boot has begun, not finished:
+   * wait for it as after {@link start}.
    *
    * Desktop credentials do not survive this — see {@link vnc}.
    *
@@ -1925,6 +1963,12 @@ export class Computer {
    * Copy this computer into a new one. The source must be stopped or
    * suspended; a running one is refused with {@link ConflictError}.
    *
+   * A macOS source must be stopped, with no saved session: a suspended one is
+   * refused with a {@link ConflictError} whose reason is `unsupported`, and
+   * retrying does not clear it. {@link stop} it first, which discards the saved
+   * session; to keep what was open, {@link start} it, save your work, then stop
+   * it.
+   *
    * Returns as soon as the new computer exists, which is before its disk does:
    * copying a disk runs for minutes, so the clone comes back `"building"` and
    * fills in behind you. Follow with {@link waitUntilBuilt} before starting it.
@@ -1959,6 +2003,9 @@ export class Computer {
    * A resize needs the computer stopped, and disks grow only.
    *
    * Snapshots already taken keep the name they were captured under.
+   *
+   * Refused on a macOS computer with a {@link ConflictError} whose reason is
+   * `unsupported_on_macos`, whatever the setting.
    *
    * `browserProxy` travels alone and replaces the setting whole; `null`
    * removes it and takes its files out of the computer. Whole includes the
@@ -2035,7 +2082,10 @@ export class Computer {
    *
    * THE COMPUTER MUST BE STOPPED. Suspended is not stopped here, unlike a
    * resize — a saved desktop only loads on the host that wrote it, so it cannot
-   * travel. Resume and stop it, or discard the session, first.
+   * travel. Resume and stop it, or discard the session, first. Leave it stopped
+   * until the move ends, not just until this returns: if it is started before
+   * the disk copy begins, the move ends `failed` with nothing moved. Stop it and
+   * call this again.
    *
    * ANSWERS BEFORE IT FINISHES. The returned {@link Move} is the operation as it
    * stood the moment it was accepted, with `live` true and the disk copy running
@@ -2579,7 +2629,9 @@ export class Computer {
   }
 
   /**
-   * Wait until a cloned computer's disk has been copied.
+   * Wait until a computer stops reading `building`: a clone's disk has been
+   * copied, or a macOS computer's boot has ended. On a macOS computer returning
+   * does not mean it booted: check that {@link status} is `running`.
    *
    * Returns immediately for anything not being built, so it is safe to call on
    * any computer — except a {@link halfRemoved} one, which it throws on at
@@ -2617,6 +2669,10 @@ export class Computer {
     let aborts = 0;
     let polled = false;
     let delayMs = pollMs;
+    // A Mac reads `building` while it boots, and a Mac made by cloning also
+    // while its disk is copied. The platform does not say which.
+    const mac = this.os === 'macos';
+    const work = mac ? 'boot (or, for a clone, its disk copy)' : 'disk copy';
     for (;;) {
       const terminal = this.#terminalFailure();
       if (terminal) throw terminal;
@@ -2637,16 +2693,17 @@ export class Computer {
           // all, where `timeoutMs: 0` returns the handle's own reading and the
           // wait has had no chance to age it.
           !polled || (fresh && this.#statusKnown())
-            ? `${this.id} was still building after ${timeoutMs}ms ` +
-                '(it has not stopped; only this wait has)'
+            ? `${this.id} was still ${mac ? 'booting (or, for a clone, copying its disk)' : 'building'} ` +
+                `after ${timeoutMs}ms (it has not stopped; only this wait has)`
             : observed && this.#statusKnown()
               ? `${this.id} could not be reached for the last part of ${timeoutMs}ms; when it ` +
-                'last answered its disk was still being copied. The copy has not stopped, only ' +
-                'this wait has — call refresh() for where it got to.'
+                `last answered ${mac ? 'it was still booting (or, for a clone, copying its disk)' : 'its disk was still being copied'}. ` +
+                `${mac ? 'That' : 'The copy'} has not stopped, only this wait has — call refresh() ` +
+                'for where it got to.'
               : observed
                 ? `${this.id} answered within ${timeoutMs}ms without a status this client could ` +
-                  `read (${JSON.stringify(this.#data.status)}), so whether its disk copy ` +
-                  'finished is unknown'
+                  `read (${JSON.stringify(this.#data.status)}), so whether its ` +
+                  `${work} finished is unknown`
                 : // Nothing was ever read, and the three ways that happens are
                   // three sentences: the platform failing every time, this
                   // wait cutting every attempt short, and a wait that did some
@@ -2658,8 +2715,8 @@ export class Computer {
                   : failures > 0
                     ? `${this.id} could not be observed within ${timeoutMs}ms: every refresh failed`
                     : `${this.id} could not be observed within ${timeoutMs}ms: no refresh ` +
-                      `finished before the deadline did, so nothing about the disk copy was ` +
-                      `ever read`,
+                      `finished before the deadline did, so nothing about the ` +
+                      `${work} was ever read`,
         );
       }
       // The sleep comes before every poll but the first. A clone that finished
@@ -3125,9 +3182,10 @@ export class Computer {
           probed
             ? `${this.id} guest did not respond within ${timeoutMs}ms`
             : copied
-              ? `${this.id}'s disk copy used the whole ${timeoutMs}ms, so its guest was never ` +
-                `probed — the copy itself finished. Call waitForGuest again with a fresh timeout ` +
-                `to ask the guest.`
+              ? `${this.id}'s ${this.os === 'macos' ? 'boot' : 'disk copy'} used the whole ` +
+                `${timeoutMs}ms, so its guest was never probed — the ` +
+                `${this.os === 'macos' ? 'boot' : 'copy'} itself finished. Call waitForGuest again ` +
+                `with a fresh timeout to ask the guest.`
               : // No copy ran, so blaming one names a phase this call never had.
                 // `timeoutMs: 0` is a supported argument and reaches here on any
                 // ordinary computer: the deadline is spent before the loop can
@@ -3655,6 +3713,9 @@ export class Computer {
    * retried, since one such refusal looks like any dropped connection, and
    * after five in a row the stream ends with an error that says so: close
    * another stream on the computer (each `waitFor`/`events` call holds one).
+   *
+   * Windows and macOS computers have no event stream, so this ends with an
+   * error there.
    */
   events(opts: EventStreamOptions = {}): ComputerEvents {
     return new ComputerEvents(
@@ -3679,11 +3740,12 @@ export class Computer {
    * Three things it refuses rather than waiting out:
    *
    * - an event type THIS computer cannot emit. The opening frame lists what it
-   *   can — a Windows guest, or an image built without the X bindings the
-   *   watcher needs, produces no `window.*` and no `computer.ready` — and
-   *   waiting for one of those is waiting for something the platform has
-   *   already said will not arrive. Checked again whenever a `capabilities`
-   *   frame revises the list under an open socket.
+   *   can — an image built without the X bindings the watcher needs produces
+   *   no `window.*` and no `computer.ready` — and waiting for one of those is
+   *   waiting for something the platform has already said will not arrive.
+   *   Checked again whenever a `capabilities` frame revises the list under an
+   *   open socket. Windows and macOS computers have no event stream, so this
+   *   ends with an error there whatever the type.
    * - `file.changed` with no tree nominated, which the advertised list alone
    *   would call reachable and nothing would ever satisfy: it is the one type
    *   that never arrives unasked, so pass `watch` here as you would to
@@ -4200,6 +4262,15 @@ export class Computer {
    * Prefer `focus` over `raise`: raising without focusing gives a window that is
    * visibly in front and silently not receiving keystrokes.
    *
+   * `close` ASKS the application to close the window, as its close button does,
+   * so the application can ask whether to save first. Check
+   * {@link WindowResult.gone}: `false` with a `window` means it was still open
+   * when the computer answered, because it is showing such a prompt or is still
+   * closing. A {@link NotFoundError} with the message
+   * `no such window on this desktop` for a close sent again, including one sent
+   * after a {@link GatewayTimeoutError}, means the window has gone, so treat the close
+   * as done.
+   *
    * A MOVE OR A RESIZE IS REFUSED ON A TILED WINDOW, on a computer whose
    * {@link desktop} is `wayland`. A tiled window's geometry belongs to the
    * compositor's layout rather than to the window, so Hyprland accepts the
@@ -4218,8 +4289,9 @@ export class Computer {
    * the 400 on this method to read rather than to give up on.
    *
    * A {@link WindowResult} rather than a window, because two outcomes have no
-   * window to describe and only one of them is a `close`. See `gone`. This
-   * method decoded the body as a bare window until OPL-4176 and threw on every
+   * window to describe and only one of them is a window that closed. See
+   * `gone`. This method decoded the body as a bare window until OPL-4176 and
+   * threw on every
    * call; the platform has always answered
    * `{"ok":true,"gone":false,"window":{...}}`.
    *
@@ -4766,7 +4838,8 @@ export class Computer {
    * ASCII at the same key positions and every other character by GTK Unicode
    * composition — which works in supported Chromium GTK3 and Xfce Terminal
    * configurations on Linux X11 and is REFUSED elsewhere (Firefox, GTK4,
-   * Windows, Wayland) rather than typed partially. Tab and LF are keys, CRLF is
+   * Windows, Wayland, macOS) rather than typed partially. Tab and LF are keys,
+   * CRLF is
    * one Return; bare CR and other control characters are refused. Unsupported
    * text is refused before anything is typed.
    *
@@ -4840,8 +4913,9 @@ export class Computer {
    * The whole batch is checked first, here and then by the platform, before a
    * suspended computer is woken or anything is sent, and runs on one input lane
    * so no other API input interleaves. `screenshot` is a marker answered with
-   * `ok`: read the picture with {@link screenshot} afterwards. `{ context: true }`
-   * adds the desktop after the batch, as {@link type} does.
+   * `ok` (except on macOS, below): read the picture with {@link screenshot}
+   * afterwards. `{ context: true }` adds the desktop after the batch, as
+   * {@link type} does.
    *
    * **Acting and looking in one call.** `{ screenshot: true }` answers with the
    * screen after the batch as `result.screenshot` — a fresh capture taken
@@ -4861,6 +4935,11 @@ export class Computer {
    * costs the account's rate limit what the batch and a screenshot cost apart.
    * On a macOS computer only the full-size PNG is available: a shape is
    * refused with a {@link ConflictError} before anything runs.
+   *
+   * Remove `screenshot` actions before sending to a macOS computer: one stops
+   * the batch there with an {@link InputBatchError} after the actions before it
+   * ran. A `wait_for` check, a `back` or `forward` button, or text that is not
+   * ASCII refuses the whole batch there.
    *
    * Coordinates are numbers, as OpenAI sends them, and only checked to be
    * finite here. The platform drops a fraction toward zero — `x: 100.7` clicks
@@ -5107,8 +5186,8 @@ export class Computer {
   /**
    * Run a shell command inside the guest.
    *
-   * Uses the guest's native shell — bash on Linux, cmd.exe on Windows. A
-   * non-zero exit is returned, not thrown; check {@link ExecResult.ok}.
+   * Uses the guest's native shell — bash on Linux, cmd.exe on Windows, zsh on
+   * macOS. A non-zero exit is returned, not thrown; check {@link ExecResult.ok}.
    *
    * {@link ExecResult.stdout} and {@link ExecResult.stderr} are `Uint8Array` —
    * what the command actually wrote — with {@link ExecResult.stdoutText} and
@@ -5118,27 +5197,25 @@ export class Computer {
    * By default the command runs in the system context: as `root` on Linux, with
    * no display attached. Pass `desktop: true` to run it in the logged-in desktop
    * session instead — as the desktop user, with `DISPLAY`, `HOME` and
-   * `XAUTHORITY` set — which is what anything with a window needs.
+   * `XAUTHORITY` set — which is what anything with a window needs. On macOS a
+   * command always runs as the desktop user, `desktop: true` is refused, and
+   * stdout and stderr are each cut at 4 MiB.
    *
    * A GUI program does not exit on its own, so launch it detached or the call
    * blocks until `timeoutS` kills it. Or call {@link open} and let the SDK write
    * that line.
    *
-   * For anything slower than a few seconds, use {@link execBackground} rather
-   * than a longer timeout: a command that outlives `timeoutS` keeps running
-   * inside the guest, and its output is then unreachable.
+   * On Linux, for anything slower than a few seconds, use
+   * {@link execBackground} rather than a longer timeout: a command that outlives
+   * `timeoutS` keeps running inside the guest, and its output is then
+   * unreachable. Windows and macOS computers have no background commands: give
+   * the command a `timeoutS` that covers it there.
    *
-   * Past about two minutes a longer timeout is not merely worse, it is
-   * inoperative. The HTTP budget is derived from `timeoutS` and the platform
-   * stretches its own deadline to match, but a proxy in front of the platform
-   * abandons a request that has produced no response for roughly that long and
-   * answers 524 — arriving as {@link GatewayTimeoutError}. Measured against
-   * `app.mandala.computer`, `sleep 130` failed at 125.2s with `timeoutS: 300`
-   * despite the larger guest budget. Foreground `timeoutS` must be an integer
-   * from 1 through 600; the server limit does not extend the hosted proxy's
-   * roughly 120-second ceiling. The command survives the
-   * request that abandoned it, so the next call on this computer may report the
-   * guest agent as busy with it.
+   * Foreground `timeoutS` must be an integer from 1 through 600. A foreground
+   * exec sends nothing until the command ends or `timeoutS` runs out, so a proxy
+   * on your side, or your runtime (Node's built-in fetch waits 300 seconds for
+   * response headers), may give up first. The command keeps running, and the
+   * next call may raise {@link ConflictError} while it does.
    *
    * `env` adds variables for this command, and is the right way to hand a build
    * a token — the alternative is interpolating it into `command`, where the
@@ -5164,6 +5241,12 @@ export class Computer {
    * whose own limit of 8191 characters per command line (including any `cwd`
    * prefix) applies first: a longer Windows command passes the platform's
    * check and fails in the guest.
+   *
+   * A Windows command must also be a single line, since `cmd.exe` runs one
+   * command line: a line break with more text after it is refused with a 400 (an
+   * {@link APIError}) before a suspended computer is resumed, and nothing runs.
+   * Join commands with `&` or `&&`, or upload a batch file and run it. Line
+   * breaks at the end are ignored. A Linux command may span several lines.
    */
   async exec(
     command: string,
@@ -5239,8 +5322,12 @@ export class Computer {
    * the computer is suspended. For a job longer than an hour, pin the computer
    * with `idleSuspendMin: 0`, within your plan.
    *
-   * The command has the same 64 KiB limit as {@link exec}, and on Windows the
-   * same 8191-character `cmd.exe` limit.
+   * Linux only: a Windows computer refuses it with a 400 (reason `unsupported`)
+   * and a macOS computer with a 409 (reason `unsupported_on_macos`), before a
+   * suspended computer is resumed, and neither clears on retry. Use {@link exec}
+   * with a longer `timeoutS` there.
+   *
+   * The command has the same 64 KiB limit as {@link exec}.
    */
   async execBackground(
     command: string,
@@ -5579,6 +5666,9 @@ export class Computer {
    * transfer — a large file can legitimately outlive the default 60 seconds,
    * and the exec docs send large output through this very path. Pass `0` to
    * disable the deadline for this transfer; a caller `signal` still cancels it.
+   * The platform still cuts off a download at ten minutes, or after 60 seconds
+   * of not being read; on a slow link use {@link readFileChunks} with a smaller
+   * `chunkBytes`.
    */
   async readFile(
     path: string,
@@ -5891,7 +5981,9 @@ export class Computer {
    * a shell command line.
    *
    * `timeoutMs` extends the client's per-request deadline for this one
-   * transfer, as on {@link readFile}; `0` disables it.
+   * transfer, as on {@link readFile}; `0` disables it. The platform still cuts
+   * off an upload that takes over about five minutes or stalls for 60 seconds;
+   * on a slow link to a Linux computer use {@link uploadFile}.
    *
    * `overwrite: false` makes the write create-only: the file is written only if
    * nothing is at `path` yet. When something is, the platform refuses with
@@ -6342,8 +6434,15 @@ export class Computer {
   /**
    * Capture a snapshot of this computer, and wait for it.
    *
-   * Works while it is running. `memory: true` also captures live RAM and device
-   * state, so a restore or fork resumes exactly where it was instead of booting
+   * On Linux and Windows, works while it is running. A macOS computer must be
+   * stopped first, with no saved session, and only its disk is captured:
+   * otherwise this throws {@link ConflictError} with code `not_stopped` and no
+   * `reason` (the message says whether to stop it or try again in a moment),
+   * `memory: true` is refused with a 422, and a `name` over 64 characters with a
+   * 400.
+   *
+   * `memory: true` also captures live RAM and device state, so a restore or
+   * fork resumes exactly where it was instead of booting
    * — the computer must be running for that, and the capture records the screen
    * resolution and the host's machine type, so it will only load onto a matching
    * one.
@@ -6360,9 +6459,9 @@ export class Computer {
    * the disk, which is longer than an HTTP request survives. The POST ran on
    * this client's ordinary 60-second budget, which is less than the 119-124s the
    * smallest capture this platform will take was measured at three times over
-   * (OPL-4561) — and widening that budget buys only until the proxy in front of
-   * `app.mandala.computer` gives up at about two minutes, whatever the client
-   * says (OPL-4563). A capture the client abandons is not cancelled: it finishes,
+   * (OPL-4561) — and however wide that budget is, a proxy on the way may give up
+   * on one long request (OPL-4563). A capture the client abandons is not
+   * cancelled: it finishes,
    * and before this change the caller never learned the id.
    *
    * So this polls `snapshots.list()` for that id and returns when the row stops
@@ -6764,6 +6863,11 @@ export class Computer {
    * lifetime applies. Raw connections must renew explicitly.
    * Attach with the returned Bearer token, never the account API key.
    * Expiration closes attached sockets too.
+   *
+   * One CDP message may be at most 16 MiB in either direction, base64 included,
+   * and a connection may have at most 1,024 commands awaiting an answer and 64
+   * contexts created with `disposeOnDetach: true`; going past any of these
+   * closes the socket without a CDP error.
    *
    * An {@link UnavailableError} (503) with {@link APIError.reason}
    * `contention` and a `retryAfterMs` means the host's guest-agent reply pool
@@ -7487,12 +7591,10 @@ export class Computer {
    * Simpler than {@link agent} and worse for anything long: nothing is reported
    * until the whole run is over.
    *
-   * **ON THE HOSTED API IT CANNOT OUTLIVE ABOUT 120 SECONDS.** The edge cuts a
-   * non-streaming request off there with a body-less `524`, raised as
-   * {@link GatewayTimeoutError}; the run is stopped part-way once the dropped
-   * connection reaches the platform, and its usage and steps are not reported
-   * anywhere. Use {@link agent} or {@link agentStream} for anything that may
-   * take longer.
+   * Nothing is sent until the run ends, so your HTTP client or a proxy on the
+   * way may give up first; the run is then stopped part-way and its usage and
+   * steps are lost. Use {@link agent} or {@link agentStream} for anything that
+   * may take more than a minute or two.
    *
    * This form can be refused mid-run too, and here the refusal is the response:
    * a 401 or 403 with `reason: "revoked"` raised from a call that authenticated
@@ -7540,7 +7642,7 @@ export class Computer {
       .catch((err: unknown) => {
         // The HTTP form of agent()'s mapping: a relayed 402/404/413/429 is the
         // model provider's, and a 504 with the run's usage or steps is the
-        // platform answering, not an edge cut.
+        // platform answering, not a proxy giving up.
         throw err instanceof APIError ? agentRouteError(err, 0, run) : err;
       });
     if (!P.isRecord(data) || data.stop == null) {
@@ -7562,8 +7664,8 @@ export class Computer {
    * ```
    *
    * The same loop as {@link agent}, with the same arguments, and two
-   * differences. The run goes on when this request ends — it is not cut at
-   * the edge after 120 seconds the way {@link agentOnce} is — and it is
+   * differences. The run goes on when this request ends — it does not depend on
+   * the request staying open the way {@link agentOnce} does — and it is
    * always kept, so it can be read back: `store: false` is refused before the
    * call. Read it with `client.agentRuns.get()`, wait for its end with
    * `client.agentRuns.wait()`, and stop it with `client.agentRuns.cancel()`.
