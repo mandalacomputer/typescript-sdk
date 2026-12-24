@@ -1041,19 +1041,29 @@ export type BrowserProxyArgs = {
  * One secret to bind, by id, published under exactly one of `env` and `file`.
  * `revisionId` is for a rebind only: naming the revision the computer holds
  * now keeps it; leaving it out records the latest. Every start and restart
- * delivers each secret's latest value regardless.
+ * delivers each secret's latest value regardless (on macOS only a start from
+ * stopped does; a restart is refused while secrets are bound).
  */
 export type SecretBindingArgs = {
   secretId: string;
-  /** The environment variable the value is published under in the desktop session. */
+  /**
+   * The environment variable the value is published under in the desktop session.
+   * Names the shell itself uses are refused with a 400: bash special and startup
+   * variables such as `OPTIND`, `IFS`, `PS4` and `ENV`, and anything beginning
+   * `BASH_` or `__mandala_`; on macOS also the names zsh and the login session
+   * use, such as `PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `PROMPT`,
+   * `ZDOTDIR`, `path`, `status` and `options`, and anything beginning `ZSH_`.
+   */
   env?: string;
   /**
-   * The file the value is published as, `/run/mandala-secrets/user/files/<file>`:
-   * lowercase letters, digits, `-` and `_`, starting with a letter, at most 48
-   * characters. For what a program reads from a path. A file may hold any bytes.
-   * A replaced value is also sent to a running computer's file — asynchronously
-   * and best effort, so a computer may hold the old value until its next start
-   * or restart.
+   * The file the value is published as,
+   * `/run/mandala-secrets/user/files/<file>`, or on macOS
+   * `/var/run/mandala-secrets/files/<file>`: lowercase letters, digits, `-` and
+   * `_`, starting with a letter, at most 48 characters. For what a program
+   * reads from a path. A file may hold any bytes. A replaced value is also sent
+   * to a running Linux computer's file, asynchronously and best effort, so it
+   * may hold the old value until its next start or restart; a running macOS
+   * computer is never sent one and must be stopped and started.
    */
   file?: string;
   revisionId?: string;

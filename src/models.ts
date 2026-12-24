@@ -1273,9 +1273,11 @@ export type AccountPerComputer = { maxVcpu: number; maxRamMb: number; maxDiskGb:
 /**
  * What the account may create beyond Linux computers.
  *
- * `windows`: whether the plan permits Windows computers. `macos`: whether this
- * account may create macOS computers, which are granted per account on request
- * rather than by a plan. A platform that does not send `macos` reads `false`.
+ * `windows`: whether this account may create Windows computers, which come only
+ * from an administrator's grant to the account; no plan includes them. `macos`:
+ * whether this account may create macOS computers, which are granted per
+ * account on request rather than by a plan. A platform that does not send
+ * `macos` reads `false`.
  */
 export type AccountCapabilities = { windows: boolean; macos: boolean };
 /** Independent inventory observations; false means that group's figures are null. */
@@ -1462,11 +1464,14 @@ export type UsagePeriod = {
   start: string;
   end: string;
   /**
-   * `"subscription"` when the boundary came from the plan's renewal date, which
-   * is what an invoice is anchored to. `"calendar-month"` when there is no live
-   * subscription to take it from, in which case the period is the current UTC
-   * month. Worth reading before quoting a figure at anybody: the two answer
-   * different questions about "this period".
+   * `"subscription"` when the boundary came from the plan's own billing period,
+   * which is what an invoice is anchored to. `"subscription-projected"` for a
+   * short time after a renewal: `start` is exact, but `end` is an estimate, so
+   * never quote it as a renewal date. `"calendar-month"` when there is no
+   * billing period to take it from, in which case the period is the current UTC
+   * month. That does not mean the account has no subscription, so do not branch
+   * on it to decide whether there is a plan. An open set: new values may be
+   * added.
    */
   source: string;
 };
@@ -1510,7 +1515,8 @@ export type UsageTotals = {
    * ACCOUNT, so these lines cover the whole account and would name computers
    * outside such a key's scope; the platform withholds them and sends the
    * account-wide totals either way. {@link UsageReport.breakdown} is how to tell
-   * "no computers ran" from "this key may not see which did".
+   * "no metered computers ran" from "this key may not see which did". macOS
+   * computers are never listed.
    */
   computers: ComputerUsage[];
 };
@@ -1524,7 +1530,7 @@ export type UsageTotals = {
  * a hole anybody could notice — it leaves a total that is quietly too small.
  * The platform answers 200 with these two flags rather than refusing, because a
  * caveat in the same body cannot be missed the way a missing row can, and
- * because one of the two never clears by retrying.
+ * because neither is guaranteed to clear by retrying.
  *
  * `raw` carries the whole payload, nested objects included, so a field the
  * platform adds later is readable without a release of this package. It is on
@@ -1548,8 +1554,10 @@ export type UsageReport = {
   to: string;
   usage: UsageTotals;
   /**
-   * A hypervisor could not be reached, so every figure may be too small. This
-   * one clears on its own — retry when the host is back.
+   * Some usage history could not be read or was written off, so every figure
+   * may be too small. A later read can recover from an outage, but a window that
+   * includes written-off history stays degraded, so do not poll until this is
+   * false.
    */
   degraded: boolean;
   /**
@@ -1587,10 +1595,9 @@ export function toUsageReport(d: Record<string, unknown>): UsageReport {
   // route to find out what they are spending.
   //
   // REFUSED rather than caveated, which was the first fix and the wrong one.
-  // `degraded` is documented as the transient shortfall — "this one clears on
-  // its own — retry when the host is back" — and `unmetered` as the permanent
-  // one; a response with no totals object is neither, it is drift, and a caller
-  // following either flag's doc would wait for something that is not coming.
+  // `degraded` is documented as history that could not be read or was written
+  // off, and `unmetered` as a host with no meter; a response with no totals
+  // object is neither, it is drift, and either flag would misreport it.
   // `Usage.read` already refuses a body that is not a record; this is the same
   // refusal one field in (OPL-4215).
   if (!isRecord(d.usage)) {
@@ -1664,7 +1671,11 @@ export type CreditEntryKind =
   | 'expire'
   | 'clawback'
   | 'debt_settle'
-  /** One UTC day of pay-as-you-go computers, charged once the day has closed. */
+  /**
+   * One host's share of one UTC day of pay-as-you-go computers, charged once the
+   * day has closed. A day can have several: add them up. Consumes credits and
+   * may create debt.
+   */
   | 'compute'
   | (string & {});
 
@@ -1686,7 +1697,12 @@ export type CreditGrant = {
   periodStart: string;
   /** Exclusive end of the period. */
   periodEnd: string;
-  /** Issued this period, upgrade differences included; a downgrade does not lower it. */
+  /**
+   * Issued this period, upgrade differences included, less what a downgrade took
+   * back: unspent allowance, and allowance already spent above the share for the
+   * time on each plan, which is charged as a `"clawback"` entry and may create
+   * debt.
+   */
   grantedMicros: number;
   /** Issued minus remaining: spending, debt settlement and removed credits, not only model use. */
   usedMicros: number;
@@ -1696,7 +1712,10 @@ export type CreditGrant = {
 export type CreditEntry = {
   /** The journal sequence number; entries come newest first. */
   id: number;
-  /** The lot credited or expired; `null` for a debit that spans lots. */
+  /**
+   * The lot a `"credit"`, `"expire"` or `"debt_settle"` entry applies to; always
+   * null on `"debit"`, `"compute"` and `"clawback"`.
+   */
   lotId: string | null;
   kind: CreditEntryKind;
   /** Nonnegative: read the direction off {@link CreditEntry.kind}. */
@@ -1724,8 +1743,9 @@ export type CreditReport = {
   /** Unexpired, unspent lot remainders, summed. */
   balanceMicros: number;
   /**
-   * Balance minus debt and held credits — what a funded run can start on. May
-   * be negative, and is zero while {@link CreditReport.frozen}.
+   * Balance minus debt, held credits and pay-as-you-go compute priced but not
+   * yet charged. May be negative, and is zero while {@link CreditReport.frozen}.
+   * Not a promise that a funded run will be admitted.
    */
   availableMicros: number;
   /** Reserved for model calls in flight. */
@@ -1750,16 +1770,23 @@ export type CreditReport = {
   billingMode: BillingMode | null;
   /**
    * On pay as you go, what the account's computers cost an hour right now, in
-   * USD micros: compute for the running ones, disk for every one that exists.
-   * `null` on any other billing mode, and while the platform cannot read every
-   * computer's state, rather than a figure that would be short.
+   * USD micros: compute for the running ones (and any your own templates are
+   * booting to prepare fast launches), disk for every one that exists (none
+   * while the balance is used up). macOS computers are not counted: where a Mac
+   * is charged for, it is by the UTC day, which
+   * {@link CreditReport.runwaySeconds} allows for. `null` on any other billing
+   * mode, and while the platform cannot read every computer's state, rather than a
+   * figure that would be short.
    */
   burnMicrosPerHour: number | null;
   /**
    * On pay as you go, how many seconds the balance lasts at
-   * {@link CreditReport.burnMicrosPerHour}. `0` once it has run out (running
-   * computers are then suspended and nothing new starts); `null` when nothing
-   * is burning, when the burn is unknown, and on any other billing mode.
+   * {@link CreditReport.burnMicrosPerHour} and with any Mac's daily charge. `0`
+   * once it is used up, even with nothing burning (running computers are then
+   * suspended, or stopped where a session cannot be saved, and nothing new
+   * starts); `null` when nothing is burning and the credit outlasts any Mac days
+   * still to be charged for, when the burn is unknown, and on any other billing
+   * mode.
    */
   runwaySeconds: number | null;
   raw: Record<string, unknown>;
@@ -3428,7 +3455,10 @@ export type Webhook = {
   description: string;
   /** The event types delivered. EMPTY MEANS EVERY TYPE. */
   events: string[];
-  /** The computer ids delivered for. EMPTY MEANS EVERY COMPUTER IN SCOPE. */
+  /**
+   * The computer ids delivered for. EMPTY MEANS EVERY COMPUTER IN SCOPE. A macOS
+   * computer sends no webhook events, so naming one delivers nothing.
+   */
   computers: string[];
   /**
    * Whether deliveries are made. Set `false` by the platform when the endpoint
@@ -3667,7 +3697,12 @@ export type WebhookDelivery = {
   eventType: string;
   /** The computer the event is about. Empty on a test delivery. */
   computer: string;
-  /** The event's own cursor — what to pass as `since` to the socket to read on from it. */
+  /**
+   * The event's own cursor — what to pass as `since` to the socket to read on
+   * from it. Except a value beginning `test:` (a test delivery) or `body:` (an
+   * event that carried no cursor), which is not a stream position: do not pass
+   * it as `since`.
+   */
   cursor: string;
   /**
    * `pending` (an attempt is scheduled), `in_flight` (one is running),
@@ -4420,7 +4455,9 @@ export function toEgressProxy(d: unknown, id = 'the computer'): EgressProxy | un
  * restart delivers the secret's latest value and moves it there, and so does a
  * replaced value that reaches the running computer live — sent asynchronously
  * and best effort, so read {@link Computer.secretsPending} rather than assume
- * it landed. Exactly one of `env` and `file` is set.
+ * it landed. A macOS computer takes neither a live value nor a restart while
+ * bound: only a start from stopped delivers there. Exactly one of `env` and
+ * `file` is set.
  */
 export type SecretBinding = {
   secretId: string;
@@ -5766,8 +5803,10 @@ export type OperationKind =
   | (string & {});
 
 /**
- * Where an operation has got to. `succeeded` and `failed` are final; `pending`
- * and `running` are live. Open for the same reason as {@link OperationKind}.
+ * Where an operation has got to. `succeeded` and `failed` are final, except that
+ * a create or clone that `failed` with `lost` can later move to `running` or
+ * `succeeded` if the computer it made is found; `pending` and `running` are
+ * live. Open for the same reason as {@link OperationKind}.
  */
 export type OperationState = 'pending' | 'running' | 'succeeded' | 'failed' | (string & {});
 
@@ -5788,23 +5827,27 @@ export type OperationState = 'pending' | 'running' | 'succeeded' | 'failed' | (s
  *
  * Most operations are already `succeeded` when the call that started them
  * answers, because the platform did the step before answering. A clone is
- * `running` until its disk is copied, and a move until it lands.
+ * `running` until its disk is copied, a macOS create until its boot ends
+ * (`succeeded` even if the boot failed: read the computer's status), a restore
+ * accepted before it finished until it ends, and a move until it lands.
  */
 export type Operation = {
   /** `op_` and 24 hex characters: the `operationId` a lifecycle call answered. */
   id: string;
   kind: OperationKind;
   /**
-   * The computer it is about — for a create or a clone, the new one. `null`
-   * only for a restore whose computer could not be named when it was recorded.
+   * The computer it is about — for a create or a clone, the new one. `null` for
+   * a restore whose computer could not be named when it was recorded, and for a
+   * create or clone sent with an `Idempotency-Key` (every one this SDK sends)
+   * until its answer or its host names the computer.
    */
   computerId: string | null;
   state: OperationState;
   /**
    * Why a `failed` one failed, `null` otherwise. `code` is the part to act on
    * (`start_failed`, `build_failed`, `computer_gone`, `move_failed`,
-   * `resize_not_applied`, `lost`, and more may be added); `message` is a
-   * sentence for a person.
+   * `resize_not_applied`, `restore_failed`, `lost`, and more may be added);
+   * `message` is a sentence for a person.
    */
   error: { code: string; message: string } | null;
   /**

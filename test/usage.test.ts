@@ -18,8 +18,8 @@ import { anyRoute, BASE, json, type Responder, recorder, USAGE } from './harness
 //     the round trip
 //   - the caveats, because a total that is quietly short reads exactly like a
 //     total that is right, and only the flags say otherwise
-//   - the withheld breakdown, because "no computers ran" and "this key may not
-//     see which did" arrive as the same empty array unless something separates
+//   - the withheld breakdown, because "no metered computers ran" and "this key
+//     may not see which did" arrive as the same empty array unless something separates
 //     them
 
 const client = (respond: Responder) => {

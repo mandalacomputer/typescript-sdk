@@ -937,12 +937,12 @@ function creditLines(r: CreditReport): string[] {
     // Pay as you go spends the same balance on computers.
     ...(r.billingMode === 'payg'
       ? [
-          `Pay as you go: computers cost ${r.burnMicrosPerHour === null ? 'an unknown amount' : usdMicros(r.burnMicrosPerHour)} an hour now` +
+          `Pay as you go: computers other than macOS cost ${r.burnMicrosPerHour === null ? 'an unknown amount' : usdMicros(r.burnMicrosPerHour)} an hour now` +
             (r.runwaySeconds === null
               ? ''
               : r.runwaySeconds === 0
                 ? '; the balance has run out'
-                : `; the balance lasts ${runwayWords(r.runwaySeconds)} at that rate`),
+                : `; the balance lasts ${runwayWords(r.runwaySeconds)}`),
         ]
       : []),
     ...(r.frozen
@@ -1088,7 +1088,9 @@ function usageLines(u: UsageReport): string[] {
     'Historical metered usage (account-wide)',
     `Completeness: degraded=${u.degraded}; unmetered=${u.unmetered}`,
     ...(u.degraded
-      ? ['Incomplete: some usage could not be read; totals may be too small. Retry later.']
+      ? [
+          'Incomplete: some usage could not be read or was written off; totals may be too small. A later read may recover it, but written-off usage does not come back.',
+        ]
       : []),
     ...(u.unmetered
       ? ['Incomplete: some usage was not metered; retrying alone will not recover it.']
@@ -1148,7 +1150,9 @@ function billingLines(q: AccountQuota, u: UsageReport): string[] {
     `Measured so far: ${u.from} to ${u.to}`,
     `Settled for billing through: ${u.reportedThrough ?? 'none of this period'}`,
     ...(u.degraded
-      ? ['Incomplete: some usage could not be read; totals may be too small. Retry later.']
+      ? [
+          'Incomplete: some usage could not be read or was written off; totals may be too small. A later read may recover it, but written-off usage does not come back.',
+        ]
       : []),
     ...(u.unmetered
       ? ['Incomplete: some usage was not metered; retrying alone will not recover it.']
@@ -1158,7 +1162,7 @@ function billingLines(q: AccountQuota, u: UsageReport): string[] {
     ...(!u.breakdown
       ? ['Top computers: withheld for this credential; the totals above still apply']
       : !top.length
-        ? ['Top computers: none ran this period']
+        ? ['Top computers: none metered this period (macOS computers are not metered)']
         : [
             'Top computers by run hours:',
             ...shown.map(
@@ -1521,7 +1525,7 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
     if (path === 'workspaces rm' && !b('yes'))
       throw new CliError(
         'confirmation_required',
-        `deleting workspace ${target} revokes every API key confined to it; a workspace that still holds computers or active secrets cannot be deleted. Move its computers with computers move COMPUTER --workspace ID or delete them, and explicitly delete its active secrets first. Pass --yes to delete it`,
+        `deleting workspace ${target} revokes every API key confined to it and deletes its webhook subscriptions; a workspace that still holds computers or active secrets cannot be deleted. Move its computers with computers move COMPUTER --workspace ID or delete them, and explicitly delete its active secrets first. Pass --yes to delete it`,
       );
     if (path === 'files list') P.directoryQuery(args[1]!);
     if (path === 'computers secrets set' && !b('clear') && !bindings.length)
