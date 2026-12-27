@@ -95,6 +95,60 @@ This is the summary you read to decide whether to upgrade.
 - `Webhook.disabledReason` and `Webhook.createdBy` say that `creator_removed`
   and `key_revoked` also cover the person, API key or connected app that last
   turned the subscription back on, whom no field names.
+- `snapshots.restore()` and `mandala snapshots restore` give the request itself
+  the call's `timeoutMs`, 45 minutes by default. Restoring a disk snapshot onto
+  a Linux computer that holds secrets is answered only once the restore has
+  finished, so one longer than the client's 60 seconds threw
+  `ConnectionInterruptedError` while it carried on. With `wait: false` the
+  client's own timeout still applies.
+- `mandala credits` and the documentation of `CreditGrant.grantedMicros`,
+  `client.credits.read()` and `InsufficientCreditsError` say that after a plan
+  renews the grant is 0 until the period's invoice is paid.
+- The documentation of `TooLargeError` points an upload past 64 MiB to
+  `uploadFile` (Linux, up to 2 GiB) instead of saying there is no way through.
+- The documentation of `snapshots.retention()` says that moving to a smaller
+  paid plan deletes the automatic snapshots outside the new window within about
+  an hour, for good, and what happens when a subscription lapses. `Retention`
+  says which accounts read all zeros: one on no plan, or on a trial. A
+  pay-as-you-go account has no subscription and keeps 7 daily automatic
+  snapshots. Neither says any more that a snapshot taken by hand is kept until
+  you delete it: an account out of pay-as-you-go balance for 30 days may lose
+  its snapshots after a warning.
+- The documentation of `clone()` and `snapshots.clone()` says which settings a
+  clone does not take from its source: the idle window, snapshot schedule, end
+  time, browser proxy and egress proxy are unset on it.
+- The documentation of `builds.start()` says how long a build whose start was
+  answered by an unknown `503`, or whose hypervisor stopped answering, keeps
+  counting as the account's one running build.
+- The documentation of funded agent runs gives the current minimum and
+  reservation. A run needs enough credits for its first model call (about $0.03
+  on `claude-sonnet-5-5` or $0.06 on `claude-opus-5-5` with a short prompt, more
+  with a long one), not $0.02. Each call reserves its estimated input and
+  longest answer, at least $0.25, or all that remains when less.
+- The documentation says that the credit check before a funded agent run counts
+  `prompt` only. A shortfall caused by the history of `messages` or `threadId`
+  arrives after the run has started: as an `error` event from `agentStream()`,
+  as `InsufficientCreditsError` from `agent()`, or as a `failed` background run
+  with `error.topUpUrl`.
+- The documentation and CLI help describe `maxCostUsd` / `--max-cost-usd` as a
+  budget, for each run of a schedule too: each model call is sized to what is
+  left of it, and the final call can still exceed it, for example when a
+  fallback model is billed too. `stop: 'credits_exhausted'` and
+  `stop: 'max_cost'` also end a run whose last answer was cut short because
+  little credit or budget was left, so `text` can be incomplete.
+- The documentation of `AgentStep.error` no longer says that the run always
+  continues after it: on an OpenAI run a failed input batch or `bash` call ends
+  the run as a failure.
+- The documentation of `retainedOutputReason`, `results()` and `RetainedUsage`
+  no longer says that a full retained quota clears only when objects expire or
+  are deleted. Just after a failed capture or publish it clears by itself within
+  a few seconds, and until then the failed one is charged in `usage` but not
+  listed.
+- The activities documentation says that each input or shell command a
+  managed-agent run sends to the desktop is its own row with channel
+  `managed-agent`, besides the run's one summary row (route `agent`).
+- The README and `--max-steps` help say that `agent run --background` accepts up
+  to 500 steps; other runs accept up to 100.
 
 ## [0.37.0] - 2026-12-23
 

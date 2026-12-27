@@ -2002,6 +2002,12 @@ export class Computer {
    * session; to keep what was open, {@link start} it, save your work, then stop
    * it.
    *
+   * The clone keeps this computer's size, but not its other settings: the idle
+   * window (a never-suspend `0` included), the snapshot schedule, the end time,
+   * the browser proxy and the egress proxy are all unset on it, and it has no
+   * secrets bound. Set again what it needs, before {@link start}: until then its
+   * traffic is not proxied and no automatic snapshots are taken of it.
+   *
    * Returns as soon as the new computer exists, which is before its disk does:
    * copying a disk runs for minutes, so the clone comes back `"building"` and
    * fills in behind you. Follow with {@link waitUntilBuilt} before starting it.
@@ -5552,13 +5558,16 @@ export class Computer {
   /**
    * This computer's published, unexpired retained results, oldest first, with
    * how full the computer's and the account's retained quotas are. Complete in
-   * one answer. Captures in progress and deleted results awaiting cleanup are
-   * not listed, but are charged in `usage`.
+   * one answer. Captures in progress, captures and publishes that failed, and
+   * deleted objects awaiting cleanup are not listed, but are charged in
+   * `usage`.
    *
    * What to read when an exec's `retainedOutputReason` says a quota is full:
-   * that clears only when objects expire or are deleted, with
-   * {@link deleteResult} and {@link deleteArtifact}. A workspace-scoped
-   * credential lists only what was recorded in its workspace.
+   * that clears when objects expire or are deleted, with {@link deleteResult}
+   * and {@link deleteArtifact}. Just after a delete, or after a failed capture
+   * or publish, wait a few seconds for cleanup and send the capture or publish
+   * again before deleting more. A workspace-scoped credential lists only what
+   * was recorded in its workspace.
    */
   async results(opts: CallOptions = {}): Promise<RetainedResultListing> {
     const data = await this.#t.json('GET', P.results(this.id), { signal: opts.signal });
@@ -7354,9 +7363,11 @@ export class Computer {
   /**
    * One page of the requests sent through this computer's API — input, exec,
    * window and clipboard calls, plus one summary row per managed-agent run — as
-   * safe metadata, newest first. No command,
-   * output or typed text is kept. Reads work while the computer is stopped or
-   * suspended and never wake it.
+   * safe metadata, newest first. Each input or shell command a run sends to the
+   * desktop is also its own row, with channel `managed-agent`, so one run can
+   * add many rows; its summary is the row whose route is `agent`. A run's
+   * screenshots are not recorded. No command, output or typed text is kept.
+   * Reads work while the computer is stopped or suspended and never wake it.
    *
    * Follow {@link ActivityPage.nextCursor} for older rows. To watch for new
    * rows and late outcomes, pass {@link ActivityPage.changesCursor} back with
@@ -7431,12 +7442,15 @@ export class Computer {
    * ```
    *
    * **Without `modelKey` the run spends the account's AI credits** (see
-   * {@link AgentArgs.modelKey}): Anthropic only, capped by `maxCostUsd`, and
-   * reported in `costUsd` on the result and on each step. An account whose
-   * credits cannot cover the first model call is refused before the run with
-   * {@link InsufficientCreditsError}, whose `topUpUrl` is where to add more; one
-   * that runs out part-way ends with `stop: 'credits_exhausted'`, and one that
-   * reaches the cap with `stop: 'max_cost'`.
+   * {@link AgentArgs.modelKey}): Anthropic only, with `maxCostUsd` as its
+   * budget, and reported in `costUsd` on the result and on each step. An
+   * account whose credits cannot cover the first model call is refused with
+   * {@link InsufficientCreditsError}, whose `topUpUrl` is where to add more:
+   * before the run when they do not cover `prompt`, or just after it starts,
+   * with nothing spent, when they do not cover the history of `messages` or
+   * `threadId` as well. One that runs out part-way ends with
+   * `stop: 'credits_exhausted'`, and one that reaches the cap, or whose history
+   * does not fit under it, with `stop: 'max_cost'`.
    *
    * Throws `MandalaError` if the stream ends without a result. It does **not**
    * throw when a run ends unfinished: `time_limit`, `max_steps`, `rate_limited`, `refusal`,
@@ -7763,13 +7777,17 @@ export class Computer {
    * refuses a run before that is thrown, and no run is recorded: an unknown
    * computer ({@link NotFoundError}), one not running ({@link ConflictError}),
    * one already driven or whose workspace is changing ({@link ConflictError}
-   * with `reason: 'contention'`), a funded run the account's credits
-   * cannot start ({@link InsufficientCreditsError}), and new runs paused for a
-   * few minutes while the platform updates ({@link UnavailableError} with
-   * `reason: 'draining'` and `retryAfterMs`, which {@link isTransient} calls
-   * safe to send again; a client with `retries` does, within that budget).
-   * Everything after it, the model API's errors included, ends the run as
-   * `failed` with that `error`.
+   * with `reason: 'contention'`), a funded run whose `prompt` the account's
+   * credits cannot cover ({@link InsufficientCreditsError}), and new runs
+   * paused for a few minutes while the platform updates
+   * ({@link UnavailableError} with `reason: 'draining'` and `retryAfterMs`,
+   * which {@link isTransient} calls safe to send again; a client with `retries`
+   * does, within that budget). Everything after it, the model API's errors
+   * included, ends the run as `failed` with that `error`. That includes credits
+   * that cover the prompt but not the history of `messages` or `threadId`: the
+   * start succeeds, and the run ends `failed` with `error.status` 402 and
+   * `error.topUpUrl`, with nothing spent. A history that does not fit under
+   * `maxCostUsd` ends it `completed` with `stop: 'max_cost'` and no steps.
    *
    * `modelKey` is held in memory for the run's life and never stored. The run
    * uses the API key that started it: deleting that key stops it at its next

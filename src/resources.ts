@@ -1229,31 +1229,46 @@ export class Snapshots {
    * {@link OperationFailedError} if the restore fails (codes such as
    * `restore_failed` or `lost`; an unknown code is a failure too, with the
    * platform's sentence). When the platform answers 200 the restore has already
-   * finished, and this returns at once: that is what a platform that cannot
-   * answer early, or that predates the preference, always does.
+   * finished, and this returns without polling: that is what a platform that
+   * cannot answer early, or that predates the preference, always does.
    *
-   * Except on a macOS computer: there an accepted restore is always answered
-   * 200, once the restored disk is in place and its boot has been started, not
-   * finished. The computer then reads `building` until that boot ends, and the
-   * restore's operation already reads `succeeded`, so neither this return nor
-   * the operation proves the Mac is ready. Poll the computer (`computers.get`)
-   * while its status is `building`, allowing about five minutes. `stopped` or
-   * `suspended` means the boot failed. A failed boot can also stay
-   * `running`, so check the computer works (for example a short exec) before
-   * relying on it, and never poll only until `running`.
+   * So does the restore of a DISK snapshot onto a Linux computer that holds
+   * secrets: the request is held open until the restore has finished, which can
+   * take minutes. With `wait` on, the request is given `timeoutMs` too. With
+   * `wait: false` it can outlast the client's own timeout and throw
+   * {@link ConnectionInterruptedError} while the restore carries on. Your
+   * runtime can also give up first (Node's built-in fetch waits 300 seconds for
+   * response headers; pass a `fetch` that waits longer to the client if you
+   * need one). After that error, send the restore again only under
+   * `err.idempotencyKey`.
+   *
+   * On a macOS computer the return does not mean the computer is ready: an
+   * accepted restore is always answered 200 there, once the restored disk is in
+   * place and its boot has been started, not finished. The computer then reads
+   * `building` until that boot ends, and the restore's operation already reads
+   * `succeeded`, so neither this return nor the operation proves the Mac is
+   * ready. Poll the computer (`computers.get`) while its status is `building`,
+   * allowing about five minutes. `stopped` or `suspended` means the boot
+   * failed. A failed boot can also stay `running`, so check the computer works
+   * (for example a short exec) before relying on it, and never poll only until
+   * `running`.
    *
    * Every refusal still arrives on the request, with the status it always had.
    * A second restore of the same computer while one is running is
    * {@link ConflictError}, and worth retrying once the first has ended.
    *
-   * `timeoutMs` bounds the wait, not the request, and defaults to 45 minutes; a
-   * {@link TimeoutError} stops only the waiting, never the restore. `pollMs`
-   * defaults to 2 seconds. Both are checked before anything is sent.
+   * `timeoutMs` defaults to 45 minutes. It bounds the wait on an accepted
+   * restore and, with `wait` on, is also the least time the request itself is
+   * given. Running out of it stops only the waiting, never the restore: a
+   * {@link TimeoutError} from the wait, a {@link ConnectionInterruptedError}
+   * from the request. `pollMs` defaults to 2 seconds. Both are checked before
+   * anything is sent.
    *
-   * `wait: false` returns as soon as the platform answers. The ack's
-   * {@link RestoreAck.running} is then `true` when the restore was accepted and
-   * is still under way — pass its `operationId` to {@link Operations.wait} —
-   * and `false` when it had already finished.
+   * `wait: false` returns as soon as the platform answers (for a Linux computer
+   * that holds secrets, restored from a disk snapshot, only once the restore
+   * has finished). The ack's {@link RestoreAck.running} is then `true` when the
+   * restore was accepted and is still under way — pass its `operationId` to
+   * {@link Operations.wait} — and `false` when it had already finished.
    *
    * An acceptance that names no operation cannot be waited on. With `wait`
    * on, that throws {@link AcceptedUnconfirmedError}, carrying the answer and
@@ -1299,7 +1314,12 @@ export class Snapshots {
     const data = await this.#t.json(
       'POST',
       P.snapshotAction(snapshotId, 'restore'),
-      { headers: { ...headers, Prefer: 'respond-async' }, signal },
+      {
+        headers: { ...headers, Prefer: 'respond-async' },
+        // Some restores are answered only once they have finished.
+        minTimeoutMs: waitForIt ? timeoutMs : undefined,
+        signal,
+      },
       (s) => {
         status = s;
       },
@@ -1356,6 +1376,13 @@ export class Snapshots {
    * A clone built from disk (a disk snapshot, `memory: false`, or one whose
    * {@link Computer.memoryDropped} is true) ends its build stopped: call
    * `start()` after `waitUntilBuilt()`.
+   *
+   * The new computer does not take the settings of the computer the snapshot was
+   * taken of: the idle window (a never-suspend `0` included), the snapshot
+   * schedule, the end time, the browser proxy and the egress proxy are all unset
+   * on it, on a memory fork too. A memory fork resumes by itself once it is
+   * built, so its traffic is not proxied until you set a proxy on it; pass
+   * `memory: false` to set one before its first start.
    *
    * `memory: false` clones a memory snapshot from its disk alone. A memory
    * snapshot of a computer that held secrets is resumed only with
@@ -1676,8 +1703,20 @@ export class Snapshots {
    *
    * Read-only, and there is no write anywhere: the plan owns retention, so
    * setting it would be granting yourself history you have not paid for. It
-   * changes when the subscription does. See {@link Retention} for what the three
-   * numbers select.
+   * changes when the subscription does, and that can delete snapshots you
+   * already have. MOVING TO A SMALLER PAID PLAN HAS NO GRACE PERIOD: the
+   * smaller window applies at once, and within about an hour the automatic
+   * snapshots outside it are deleted and cannot be recovered. Take a manual
+   * snapshot of anything you need before you switch.
+   *
+   * When a subscription lapses and its plan kept more than the last 7 daily
+   * automatic snapshots, that plan's window goes on applying for at least 30
+   * more days, and the account's owners are emailed the date it ends. After
+   * that, an account with no plan keeps the last 7 daily automatic snapshots,
+   * and one that bought a smaller plan meanwhile keeps what that plan keeps;
+   * the rest are deleted. This method does not report that grace period.
+   *
+   * See {@link Retention} for what the three numbers select.
    */
   async retention(opts: CallOptions = {}): Promise<Retention> {
     const data = await this.#t.json('GET', P.RETENTION, { signal: opts.signal });
@@ -1951,6 +1990,17 @@ export class Builds {
    * ceiling on build requests, which is ten times that. `retryAfterMs` carries
    * the wait the platform suggests.
    *
+   * Two builds can hold that one place with nothing to wait for or cancel. A
+   * `start()` answered by a `503` whose outcome is unknown (see below) counts
+   * as running for up to an hour, whether or not a build started and even if
+   * the one it started has ended, so this can be refused while {@link list}
+   * shows nothing running. A running build whose hypervisor stops answering
+   * counts until the hypervisor answers and says it has ended, or until the
+   * build was started more than two hours ago and the hypervisor has been down
+   * for at least ten minutes, or until the platform gives the hypervisor up as
+   * lost, whichever is first; in the last two cases it still counts against
+   * your daily build allowance.
+   *
    * A {@link PlanLimitError} means the plan does not include building, or that
    * the build would take the account past its storage pool, which the builds it
    * keeps count against. Waiting clears neither.
@@ -1958,7 +2008,8 @@ export class Builds {
    * A `503` that says secrets are not available, or whose `code` is
    * `store_not_encrypted` (no builder verified as encrypting its storage is
    * taking builds), started nothing and is worth trying again later. Any other
-   * `503` may have started a build: read {@link list} before sending it again.
+   * `503` may have started a build, and counts as your running build for up to
+   * an hour: read {@link list} before sending it again.
    *
    * `noReuse` builds again even when an image already carries this document's
    * build digest. Identical documents normally share an image, which is what
@@ -2769,8 +2820,11 @@ export class Credits {
    * Amounts are integer USD micros (1,000,000 = $1), markup included. Pass the
    * page's {@link CreditReport.nextBefore} as `before` for older entries; the
    * balances and lots are current on every page, not pinned to the first. A
-   * read never issues or expires credits. `before` and `limit` (1 to 100,
-   * default 50) are checked before anything is sent.
+   * read never issues or expires credits. After a plan renews, the last
+   * period's allowance has expired and the new one is issued once the renewal
+   * invoice is paid, usually about an hour later: until then
+   * `grant.grantedMicros` is 0. `before` and `limit` (1 to 100, default 50) are
+   * checked before anything is sent.
    */
   async read(opts: CreditsOptions = {}): Promise<CreditReport> {
     const { signal, ...page } = opts;

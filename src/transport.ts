@@ -631,9 +631,9 @@ export const retainedOutputUnavailable = (headers: Headers): boolean =>
 
 /**
  * Why no retained result was published, when a limit is why: `computer_quota`
- * or `account_quota` (full until objects expire or are deleted) or `capacity`
- * (shared capacity, which usually clears by itself; see `RetainedOutputReason`).
- * Read only beside
+ * or `account_quota` (full until objects expire or are deleted or, just after a
+ * failed capture or publish, for a few seconds) or `capacity` (shared capacity,
+ * which usually clears by itself; see `RetainedOutputReason`). Read only beside
  * {@link retainedOutputUnavailable}; `undefined` for any other reason.
  */
 export const retainedOutputReason = (headers: Headers): RetainedOutputReason | undefined => {

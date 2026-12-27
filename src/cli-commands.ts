@@ -953,6 +953,11 @@ function creditLines(r: CreditReport): string[] {
     r.grant
       ? `This period's grant: ${usdMicros(r.grant.grantedMicros)} issued, ${usdMicros(r.grant.usedMicros)} used (${r.grant.periodStart} to ${r.grant.periodEnd})`
       : "This period's grant: none",
+    ...(r.grant?.grantedMicros === 0
+      ? [
+          "  After a renewal the grant is issued once the period's invoice is paid, usually about an hour later, and not while the payment is declined",
+        ]
+      : []),
     ...(r.lots.length
       ? [
           'Lots, earliest expiry first:',

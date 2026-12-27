@@ -1720,7 +1720,10 @@ export type CreditGrant = {
    * Issued this period, upgrade differences included, less what a downgrade took
    * back: unspent allowance, and allowance already spent above the share for the
    * time on each plan, which is charged as a `"clawback"` entry and may create
-   * debt.
+   * debt. 0 from a renewal until that period's invoice is paid, usually about
+   * an hour, and for as long as the payment is declined; until then only other
+   * credit, such as a top-up, funds a run. An invoice paid after its period has
+   * ended issues nothing.
    */
   grantedMicros: number;
   /** Issued minus remaining: spending, debt settlement and removed credits, not only model use. */
@@ -2736,9 +2739,10 @@ export type ExecResult = {
   /**
    * Why, beside {@link retainedOutput}, when a limit is why: `computer_quota`
    * or `account_quota` (full until objects expire or are deleted: list them
-   * with `results()` and `artifacts()`) or `capacity` (shared capacity, which
-   * usually clears by itself; see {@link RetainedOutputReason}).
-   * Absent for any other reason, and on a platform that does not say.
+   * with `results()` and `artifacts()`; or, just after a failed capture or
+   * publish, for a few seconds) or `capacity` (shared capacity, which usually
+   * clears by itself; see {@link RetainedOutputReason}). Absent for any other
+   * reason, and on a platform that does not say.
    */
   retainedOutputReason?: RetainedOutputReason;
   exitCode: number;
@@ -3426,11 +3430,15 @@ export function toSchedule(d: Record<string, unknown>): Schedule {
  * toward the following ISO week.
  *
  * A zero turns that tier off. All three zero means the plan grants no retained
- * automatic history at all, which is what an account with no active
- * subscription reads.
+ * automatic history at all, which is what an account on no plan (no
+ * subscription, no trial and not on pay as you go) reads, and what a trial
+ * reads. Pay as you go has no subscription and still keeps 7 daily automatic
+ * snapshots (`daily: 7`).
  *
- * ONLY SNAPSHOTS WITH `auto` SET ARE TOUCHED. One taken by hand is yours until
- * you delete it, whatever this says.
+ * ONLY SNAPSHOTS WITH `auto` SET ARE TOUCHED. One taken by hand is never aged
+ * out by this window. Retention is not the only way one can go: a pay-as-you-go
+ * account whose balance has been used up for 30 days may, after a warning, have
+ * its computers and all their snapshots deleted, these included.
  */
 export type Retention = {
   daily: number;
@@ -5116,7 +5124,11 @@ export type Activity = {
   accountId: string;
   computerId: string;
   workspaceId: string | null;
-  /** `api`, `session-api` or `managed-agent`. */
+  /**
+   * `api` (an API key), `session-api` (the signed-in dashboard) or
+   * `managed-agent` (an agent run: its summary row, and a row for each input or
+   * shell command it sent to the desktop).
+   */
   channel: string;
   /** `input`, `exec`, `window`, `clipboard` or `agent` (a managed-agent run's summary row). Open set. */
   route: string;

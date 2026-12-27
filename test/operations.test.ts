@@ -10,6 +10,7 @@ import type { CliIO } from '../src/cli-runtime.js';
 import {
   AcceptedUnconfirmedError,
   Client,
+  ConnectionInterruptedError,
   isTransient,
   MandalaError,
   NotFoundError,
@@ -620,6 +621,53 @@ describe('snapshots.restore, answered early (OPL-6761)', () => {
     expect(pollRefused).toBeInstanceOf(NotFoundError);
     expect(pollRefused.idempotencyKey).toBe('k-404');
     expect(pollRefused.operationId).toBe(RESTORE_OP);
+  });
+
+  // Restoring a disk snapshot onto a Linux computer that holds secrets is
+  // answered only once the restore has finished, however long that takes.
+  describe('answered only once it has finished', () => {
+    /** A client whose own timeout is 20 ms, and a 200 that takes `ms`. */
+    const slow = (ms: number) => {
+      const rec = recorder(
+        () => new Promise<Response>((done) => setTimeout(() => done(json(ACCEPTED)), ms)),
+      );
+      const client = new Client({
+        apiKey: 'com_test',
+        baseUrl: BASE,
+        fetch: rec.fetch,
+        timeoutMs: 20,
+      });
+      return { rec, client };
+    };
+    const expectInterrupted = (err: unknown, rec: ReturnType<typeof recorder>) => {
+      expect(err).toBeInstanceOf(ConnectionInterruptedError);
+      expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+      const key = rec.last().headers['Idempotency-Key'];
+      expect(key).toBeTruthy();
+      expect((err as ConnectionInterruptedError).idempotencyKey).toBe(key);
+    };
+
+    it('holds the request open past the client timeout, within timeoutMs', async () => {
+      const { rec, client } = slow(80);
+      const ack = await client.snapshots.restore('snap-1');
+      expect(ack.running).toBe(false);
+      expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+    });
+
+    it('leaves the client timeout in force with wait: false, and names the key to resend under', async () => {
+      const { rec, client } = slow(200);
+      const err = await client.snapshots.restore('snap-1', { wait: false }).catch((e) => e);
+      expectInterrupted(err, rec);
+    });
+
+    it('gives up at timeoutMs, and names the key to resend under', async () => {
+      const { rec, client } = slow(400);
+      const started = Date.now();
+      const err = await client.snapshots.restore('snap-1', { timeoutMs: 60 }).catch((e) => e);
+      expectInterrupted(err, rec);
+      // At timeoutMs, not at the client's shorter timeout.
+      expect(Date.now() - started).toBeGreaterThanOrEqual(50);
+    });
   });
 
   describe('cancelled after the platform accepted it', () => {

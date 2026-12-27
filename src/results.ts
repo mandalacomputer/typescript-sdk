@@ -358,7 +358,11 @@ export function synchronousResultId(v: Record<string, unknown>): string | undefi
  * the listed sizes add up to well under {@link maxBytes}.
  */
 export type RetainedQuota = {
-  /** Objects charged now, including captures in progress and deleted objects not yet cleaned up. */
+  /**
+   * Objects charged now, including captures in progress, and failed captures and
+   * publishes and deleted objects not yet cleaned up. No listing shows any of
+   * these.
+   */
   objects: number;
   /** Bytes charged now, on the same terms, each object counted as at least 4 KiB. */
   bytes: number;
@@ -368,9 +372,11 @@ export type RetainedQuota = {
 
 /**
  * The two retained quotas the next capture or publication on a computer would
- * meet. A full one clears only when objects expire or are deleted, so this is
- * where to look after an exec reports `retainedOutputReason` `computer_quota`
- * or `account_quota`.
+ * meet. A full one clears when objects expire or are deleted or, just after a
+ * failed capture or publish, by itself within a few seconds. This is where to
+ * look after an exec reports `retainedOutputReason` `computer_quota` or
+ * `account_quota`, or a capture or publish is refused with `code`
+ * `result_quota_exhausted`.
  */
 export type RetainedUsage = {
   /** This computer's quota. Objects recorded before a workspace move are not charged here. */
