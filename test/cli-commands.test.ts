@@ -2150,6 +2150,30 @@ describe('snapshots', () => {
     expect(error.operation_id).toBe(op);
   });
 
+  it.each([true, false])(
+    'prints the key a restore was sent with when Ctrl-C comes before an answer (json: %s)',
+    async (asJson) => {
+      const h = harness(() => new Promise<Response>(() => {}));
+      const pending = h.run(['snapshots', 'restore', 'snapshot-8'], asJson);
+      await vi.waitFor(() => expect(h.rec.calls).toHaveLength(1));
+      process.emit('SIGINT');
+      const result = await pending;
+      expect(result.code).toBe(130);
+      const key = h.rec.last().headers['Idempotency-Key'];
+      expect(key).toBeTruthy();
+      if (!asJson) {
+        expect(result.err).toContain(key);
+        expect(result.err).toContain('may still be running');
+        return;
+      }
+      const error = result.frames.at(-1).error;
+      expect(error.code).toBe('cancelled');
+      expect(error.message).toContain('may still be running');
+      expect(error.idempotency_key).toBe(key);
+      expect(error).not.toHaveProperty('operation_id');
+    },
+  );
+
   it.each([
     ['an abort that was not Ctrl-C', () => new DOMException('aborted elsewhere', 'AbortError')],
     ['a fetch TypeError', () => new TypeError('fetch failed')],
@@ -2902,6 +2926,7 @@ describe('AI credits and funded agent runs', () => {
       'Available: $11.845678 (balance $12.345678; held $0.25; debt $0.25)',
     );
     expect(result.out).toContain("This period's grant: $10.00 issued, $2.654322 used");
+    expect(result.out).not.toContain('After a renewal');
     expect(result.out).toContain(
       '  topup lot_topup: $5.00 left of $5.00; expires 2027-10-02T09:30:00.000Z',
     );
@@ -2910,6 +2935,33 @@ describe('AI credits and funded agent runs', () => {
     );
     expect(result.out).toContain('Older entries: mandala credits --before 41');
     expect(result.out).not.toContain('Frozen');
+  });
+
+  it('says when a renewed plan issues its grant, while the grant reads 0', async () => {
+    const renewed = { ...CREDITS, grant: { ...CREDITS.grant, granted_micros: 0, used_micros: 0 } };
+    const result = await harness(() => json(renewed)).run(['credits'], false);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("This period's grant: $0.00 issued, $0.00 used");
+    expect(result.out).toContain(
+      "  After a renewal the grant is issued once the period's invoice is paid, usually about an hour later, and not while the payment is declined\n",
+    );
+    const none = await harness(() => json({ ...CREDITS, grant: null })).run(['credits'], false);
+    expect(none.out).toContain("This period's grant: none");
+    expect(none.out).not.toContain('After a renewal');
+  });
+
+  it('describes the step limits and the cost budget in the help', async () => {
+    const run = await harness().run(['agent', 'run', '--help'], false);
+    expect(run.out).toContain('1 to 100 (default 20); up to 500 with agent run --background');
+    for (const args of [
+      ['agent', 'run'],
+      ['agent', 'schedules', 'create'],
+      ['agent', 'schedules', 'update'],
+    ]) {
+      const { out } = await harness().run([...args, '--help'], false);
+      expect(out).toContain('the final model call can still exceed it');
+      expect(out).not.toContain('The most each run may spend');
+    }
   });
 
   // The burn leaves macOS computers out and the runway allows for them, so a Mac

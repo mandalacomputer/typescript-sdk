@@ -122,10 +122,13 @@ const proxyWait = bool(
 );
 /** What every run takes, from `agent run` and from each line of `agent chat` and `resume`. */
 const agentFlags = [
-  num('max-steps', 'Maximum desktop actions'),
+  num(
+    'max-steps',
+    'Maximum desktop actions, 1 to 100 (default 20); up to 500 with agent run --background',
+  ),
   num(
     'max-cost-usd',
-    'A run on AI credits stops before a model call past this many USD, 0.25 to 20 (default 2); ignored with MANDALA_MODEL_KEY',
+    'Budget in USD for a run on AI credits, 0.25 to 20 (default 2); the final model call can still exceed it, for example when a fallback model is billed too; ignored with MANDALA_MODEL_KEY',
   ),
   flag('provider', 'Model provider (default: inferred from --model, else anthropic)', {
     choices: ['anthropic', 'openai'],
@@ -151,7 +154,10 @@ const scheduleFields = [
   flag('timezone', 'The IANA time zone the cron is read in, such as Europe/London (default UTC)'),
   flag('model', 'The model each run uses'),
   num('max-steps', 'The step cap of each run, 1 to 500'),
-  num('max-cost-usd', 'The most each run may spend, in USD, 0.25 to 20'),
+  num(
+    'max-cost-usd',
+    'The budget of each run, in USD, 0.25 to 20; the final model call can still exceed it, for example when a fallback model is billed too',
+  ),
 ];
 
 export const COMMANDS: readonly Command[] = [

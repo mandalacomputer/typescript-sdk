@@ -631,9 +631,9 @@ export const retainedOutputUnavailable = (headers: Headers): boolean =>
 
 /**
  * Why no retained result was published, when a limit is why: `computer_quota`
- * or `account_quota` (full until objects expire or are deleted) or `capacity`
- * (shared capacity, which usually clears by itself; see `RetainedOutputReason`).
- * Read only beside
+ * or `account_quota` (full until objects expire or are deleted or, just after a
+ * failed capture or publish, for a few seconds) or `capacity` (shared capacity,
+ * which usually clears by itself; see `RetainedOutputReason`). Read only beside
  * {@link retainedOutputUnavailable}; `undefined` for any other reason.
  */
 export const retainedOutputReason = (headers: Headers): RetainedOutputReason | undefined => {
@@ -849,7 +849,10 @@ export class Transport {
       );
     }
     if (opts.noTimeout || !this.#timeoutMs) return 0;
-    return Math.max(this.#timeoutMs, min);
+    // Whole milliseconds: AbortSignal.timeout refuses a fraction with a raw
+    // RangeError, before anything is sent. Both are capped at an integer, so
+    // rounding up cannot pass it.
+    return Math.ceil(Math.max(this.#timeoutMs, min));
   }
 
   /**
@@ -912,6 +915,9 @@ export class Transport {
         const sent = await this.#fetchRaw(method, path, opts, operation);
         return await read(sent);
       } catch (error) {
+        // The caller's own reason goes back as it is, never written to: it can be
+        // an error of this SDK that already names another call's key.
+        if (opts.signal?.aborted && Object.is(error, opts.signal.reason)) throw error;
         if (operation.signal?.aborted) throw withIdempotencyKey(error, opts);
         const delay = this.#retryDelay(method, path, error, attempt, opts);
         if (delay === undefined) throw withIdempotencyKey(error, opts);

@@ -111,7 +111,11 @@ export type AgentScheduleArgs = {
   provider?: 'anthropic';
   /** The step cap of each run, 1 to 500. */
   maxSteps?: number;
-  /** The most each run may spend, in USD, 0.25 to 20. */
+  /**
+   * The budget of each run, in USD, 0.25 to 20; the platform's default is 2. As
+   * on `agent()`, each model call is sized to what is left of it, and the final
+   * call can still exceed it, for example when a fallback model is billed too.
+   */
   maxCostUsd?: number;
   /**
    * A thread of this computer's for every fire to continue. Once it is full,

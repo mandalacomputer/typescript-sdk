@@ -388,9 +388,12 @@ document names cannot be delivered until it is replaced, or because no builder
 that answered can take the document. `isTransient(err)` makes that distinction
 for you. One build runs per account at a time: another is a `RateLimitError`
 (`429`) until the first ends or is cancelled, and so is going past your plan's
-builds for a rolling day. A build your storage pool has no room for, or a plan
-that does not include building, is a `PlanLimitError` (`402`). `builds.get(id)`
-is the job, `builds.progress(id)` is what it is doing
+builds for a rolling day. A `builds.start()` answered by a `503` whose outcome
+is unknown counts as running for up to an hour, even when `builds.list()` shows
+nothing running, and a build whose hypervisor stops answering can count as
+running for two hours or more after it started. A build your storage pool has no
+room for, or a plan that does not include building, is a `PlanLimitError`
+(`402`). `builds.get(id)` is the job, `builds.progress(id)` is what it is doing
 and stays readable after it has finished, and `builds.list()` is every build the
 fleet still holds a record of.
 
@@ -1202,11 +1205,12 @@ Older servers and unconfirmed optional capture leave `resultId` absent. When the
 platform says no result was published, `retainedOutput` reads `'unavailable'`, on
 the `ExecResult` or on the `APIError` of a refused answer: that says nothing about
 whether the command ran. When a limit is why, `retainedOutputReason` says which:
-`computer_quota` or `account_quota` is a full retained quota, which clears only
-when objects expire or are deleted, and `capacity` is full shared capacity, which
-clears by itself. Missing or malformed optional retention metadata does not
-invalidate the executed command.
-No helper retries a capture or replays a command after an uncertain response.
+`computer_quota` or `account_quota` is a full retained quota, which clears when
+objects expire or are deleted or, just after a failed capture or publish, by
+itself within a few seconds. `capacity` is full shared capacity, which clears by
+itself. Missing or malformed optional retention metadata does not invalidate the
+executed command. No helper retries a capture or replays a command after an
+uncertain response.
 
 `RetainedResult` distinguishes `background-output` from `synchronous-output`.
 Background observations can still be running. Page EOF describes the retained
@@ -1274,12 +1278,16 @@ if (usage.account.objects >= usage.account.maxObjects) {
 const { artifacts } = await c.artifacts({ signal });
 ```
 
-Each listing is complete in one answer. Captures in progress and deleted objects
-awaiting cleanup are not listed but are charged in `usage`. A row whose
-`workspaceId` differs from the computer's current workspace was recorded before
-a move: nobody may read it, and only an account owner on an account-wide
-credential may delete it. Activities and the retained objects linked to them are
-under [Retained history and platform signals](#retained-history-and-platform-signals).
+Each listing is complete in one answer. Captures in progress, captures and
+publishes that failed, and deleted objects awaiting cleanup are not listed but
+are charged in `usage`. Cleanup usually takes a few seconds after a failure or a
+delete, so if `usage` is full and the listings do not explain it, wait a few
+seconds and send the capture or publish again before deleting anything else. A
+row whose `workspaceId` differs from the computer's current workspace was
+recorded before a move: nobody may read it, and only an account owner on an
+account-wide credential may delete it. Activities and the retained objects
+linked to them are under
+[Retained history and platform signals](#retained-history-and-platform-signals).
 
 ### Events
 
@@ -1812,10 +1820,14 @@ if (sig.gap) { /* events happened that can no longer be replayed */ }
 
 `activities` are the requests sent through this computer's API — input, exec,
 window, clipboard — plus one summary row per managed-agent run (route `agent`,
-carrying `funded` and `costUsd`), kept for up to seven days with no command, output or typed
-text. `signals` are the daemon's ephemeral observations: process exits, starts,
-stops, suspends. Neither wakes the computer, neither is complete coverage, and
-an accepted background request is not its completion.
+carrying `funded` and `costUsd`), kept for up to seven days with no command,
+output or typed text. Each input or shell command a run sends to the desktop is
+also its own row, with channel `managed-agent`, so one run can add many rows;
+its screenshots are not recorded. To count or list runs, filter on
+`route === 'agent'`, not on the channel. `signals` are the daemon's ephemeral
+observations: process exits, starts, stops, suspends. Neither wakes the
+computer, neither is complete coverage, and an accepted background request is
+not its completion.
 
 `activityResults` lists the newest retained objects linked to one activity, up
 to eight (`more` says whether there are others). Each item's `kind` says which
@@ -1991,14 +2003,18 @@ A funded run is Anthropic only. It uses the platform's own system prompt, so
 `system` is refused, and it allows `claude-sonnet-5-5` (the default) or
 `claude-opus-5-5`. Its `prompt` can be at most 64,000 characters once leading
 and trailing whitespace is trimmed; a longer one is refused with a 400 (a run on
-your own key has no such cap). The account needs to be able to use AI credits,
-a supported billing country, and at least $0.02 of credits for the first model
-call. Each model call reserves
-$0.25 (or all that remains, when less) and then settles what it actually cost. `maxCostUsd` caps the run: it
-ends with `stop: 'max_cost'` rather than start a call the cap cannot cover,
-and the last call can take the total past it. A run that runs out of credits
-part-way ends with `stop: 'credits_exhausted'`. Neither is an error, and the
-steps already taken stand.
+your own key has no such cap). The account needs to be able to use AI credits, a
+supported billing country, and enough credits for the first model call: about
+$0.03 on `claude-sonnet-5-5` or $0.06 on `claude-opus-5-5` with a short prompt,
+more with a long one. Each model call reserves its estimated input and longest
+answer, at least $0.25, or all that remains of your credits or of `maxCostUsd`
+when that is less, and then settles what it actually cost. `maxCostUsd` is the
+run's budget: each call is sized to what is left of it and of your credits, so
+little left can shorten an answer, and a call that does not fit is not sent. The
+run then ends with `stop: 'max_cost'` or, when it is the credits that ran short,
+`stop: 'credits_exhausted'`, and `result.text` may be cut short. The final call
+can still exceed the budget, for example when a fallback model is billed too.
+Neither stop is an error, and the steps already taken stand.
 
 Only an omitted `modelKey` means credits. An empty or blank string is refused
 before anything is sent, so a key read from an environment variable that is
@@ -2011,15 +2027,23 @@ account's available credits after that call, which can go negative after an
 overrun. A run on your own key carries neither. Its Activities summary row
 carries `funded` and `costUsd`.
 
-An account whose credits cannot cover the first call is refused before the run
-starts with **`InsufficientCreditsError`** (a 402 carrying the platform's
-`top_up_url`). Its `topUpUrl` is the billing page to add credits on, as an
-absolute link resolved against your base URL. `agentStream()` throws it when it
-is the response, and yields it as an `error` event with `status: 402` and
-`topUpUrl` set when it arrives after the stream opened. It is not a
-`ModelProviderError`, and `isTransient` answers false for it.
+An account whose credits cannot cover the first call is refused with
+**`InsufficientCreditsError`** (a 402 carrying the platform's `top_up_url`). The
+check before the run counts `prompt` only: when the credits do not cover the
+history of `messages` or `threadId` as well, the refusal comes just after the
+run starts, with nothing spent, and a background run ends `failed` with
+`error.status` 402 and `error.topUpUrl`. A history that does not fit under
+`maxCostUsd` ends the run with `stop: 'max_cost'` and no steps instead. The
+error's `topUpUrl` is the billing page to add credits on, as an absolute link
+resolved against your base URL. `agentStream()` throws it when it is the
+response, and yields it as an `error` event with `status: 402` and `topUpUrl`
+set when it arrives after the stream opened. It is not a `ModelProviderError`,
+and `isTransient` answers false for it. Just after a plan renews this can mean
+only that the new period's grant is not issued yet (`grant.grantedMicros` is 0
+on `client.credits.read()`): wait for the renewal invoice to be paid, fix a
+declined payment, add credits, or pass your own `modelKey`.
 
-The other shortfalls are refused before the run starts too, each with its own
+The other shortfalls are always refused before the run starts, each with its own
 error: an account that cannot use AI credits is a 400 `APIError`; a missing or
 unsupported billing country (or a trial started from an unsupported region) is a
 403 `PermissionDeniedError`; and a billing country that could not be checked
@@ -2231,11 +2255,13 @@ before the call. The start answers once the loop holds the computer, with
 `status: 'running'`; what refuses a run before that is thrown as its own error
 and records no run — an unknown computer (`NotFoundError`), one not running
 (`ConflictError`), one already driven or whose workspace is changing
-(`ConflictError` with `reason: 'contention'`), a funded run the account's
-credits cannot start (`InsufficientCreditsError`), and new runs paused while the
-platform updates (`UnavailableError` with `reason: 'draining'`, safe to send
-again after its `retryAfterMs`). Everything after it, the model API's errors
-included, ends the run as `failed` with that `error`.
+(`ConflictError` with `reason: 'contention'`), a funded run whose `prompt` the
+account's credits cannot cover (`InsufficientCreditsError`), and new runs paused
+while the platform updates (`UnavailableError` with `reason: 'draining'`, safe
+to send again after its `retryAfterMs`). Everything after it, the model API's
+errors included, ends the run as `failed` with that `error`. So check
+`ended.error?.topUpUrl` when you send `threadId` or `messages`: credits that do
+not cover that history fail the run after it started, with a 402 there.
 
 `modelKey` is held in memory for the run's life and never stored. The run uses
 the API key that started it, and deleting that key stops it at its next step.
@@ -3613,6 +3639,15 @@ Until a clone's disk lands there is nothing to boot, and starting, stopping,
 snapshotting or cloning it throws `ConflictError`. If the copy dies,
 `buildFailed` is true and `buildError` says why — nothing will fix it on its own.
 
+A clone keeps the source's size but not its other settings, whether it is made
+with `c.clone()` or `client.snapshots.clone()`: the idle window (a never-suspend
+`0` included), the snapshot schedule, the end time, the browser proxy and the
+egress proxy are all unset on it. It has no secrets bound either, except a memory
+snapshot's clone made with `inheritSecrets: true`. Set each one again, one
+`update()` per setting (and `setSchedule()` for the schedule): until then the
+clone's traffic is not proxied, its host may suspend it when idle, and no
+automatic snapshots are taken of it.
+
 A macOS computer also reads `building` (and `isBuilding` is true) while it boots,
 because its create, start and restart return once the boot has begun. Poll it, or
 call `waitUntilBuilt()`, while it reads `building`, allowing about five minutes.
@@ -3955,23 +3990,43 @@ What survives is the newest automatic snapshot in each of the last `daily` days
 contain a capture, not periods on the calendar, so a computer switched off for a
 month still has the history it had. Boundaries are cut in UTC whatever timezone
 the schedule runs in. A zero turns that tier off. Only snapshots with `auto` set
-are ever aged out: one you took by hand is yours until you delete it, which is
-also how you keep something past the window.
+are ever aged out, so taking one by hand is how you keep something past the
+window. Retention is not the only way one can go: a pay-as-you-go account whose
+balance has been used up for 30 days may, after a warning, have its computers
+and all their snapshots deleted, these included.
+
+The numbers are your plan's, so they change with it. **Moving to a smaller paid
+plan has no grace period:** the smaller window applies at once, and within about
+an hour the automatic snapshots outside it are deleted and cannot be recovered,
+so take a manual snapshot of anything you need before you switch. When a
+subscription lapses and its plan kept more than the last 7 daily automatic
+snapshots, its window goes on applying for at least 30 more days, and the
+account's owners are emailed the date it ends. After that, an account with no
+plan keeps the last 7 daily automatic snapshots, and one that bought a smaller
+plan meanwhile keeps what that plan keeps. `retention()` does not report that
+grace period.
 
 **`restore()` returns once the restore is done.** It asks the platform to answer
 as soon as the restore is accepted, and when it does, waits on the restore's
 operation: up to **45 minutes** by default, polling every 2s, with `timeoutMs`
 and `pollMs` to change both. A failed restore throws `OperationFailedError`
-(`restore_failed`, `lost`, ...). A platform that answers only once the restore
-has finished needs no wait, and the call returns at once.
+(`restore_failed`, `lost`, ...). Some restores are answered only once they have
+finished, and then there is nothing to poll. A disk snapshot restored onto a
+Linux computer that holds secrets is one: the request stays open for the whole
+restore, which can take minutes, so with the wait on it is given `timeoutMs` as
+well. Your runtime may still give up first (Node's built-in fetch waits 300
+seconds for response headers), and with `{ wait: false }` the client's own
+timeout applies (60 s by default). Either throws `ConnectionInterruptedError`
+while the restore carries on: send it again only with
+`{ idempotencyKey: err.idempotencyKey }`.
 
-On a macOS computer an accepted restore is always answered that way, once the
-restored disk is in place and its boot has been started, not finished. The
-computer then reads `building`, and the restore's operation already reads
-`succeeded`, so neither the return nor the operation proves the Mac is ready.
-Poll the computer (`client.computers.get`) while its status is `building`,
-allowing about five minutes. `stopped` or `suspended` means the boot failed. A
-failed boot can also stay `running`, so check the computer works (for
+On a macOS computer an accepted restore is always answered without an early
+acceptance, once the restored disk is in place and its boot has been started,
+not finished. The computer then reads `building`, and the restore's operation
+already reads `succeeded`, so neither the return nor the operation proves the
+Mac is ready. Poll the computer (`client.computers.get`) while its status is
+`building`, allowing about five minutes. `stopped` or `suspended` means the boot
+failed. A failed boot can also stay `running`, so check the computer works (for
 example a short `exec`) before relying on it, and never poll only until
 `running`.
 
@@ -3994,11 +4049,13 @@ with `wait` on it throws `AcceptedUnconfirmedError` (`code`
 wait with `signal` stops the waiting, not the restore: it rejects with a
 `WaitCancelledError` named `AbortError`, carrying that restore's own key and
 operation, with the signal's reason as `cause` (restores sharing one signal
-each get their own). A wait that fails with something the SDK did not raise
-(a custom `fetch` rejecting a poll, an abort that was not your `signal`)
-rejects with a `WaitFailedError` carrying the same two fields, with the
-failure as `cause`. The CLI exits non-zero for each of these (130 for
-Ctrl-C) and prints the key and the operation.
+each get their own). Cancelled before the platform answered, it carries only the
+key: the restore may have been received and may still be running, so find it with
+`client.operations.list({ idempotencyKey: err.idempotencyKey })`. A wait that
+fails with something the SDK did not raise (a custom `fetch` rejecting a poll,
+an abort that was not your `signal`) rejects with a `WaitFailedError` carrying
+the key and the operation, with the failure as `cause`. The CLI exits non-zero for each of these (130 for
+Ctrl-C) and prints the key, and the operation when there is one.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
 is what works there, because a restore puts the disk back on a source that no
@@ -4553,14 +4610,17 @@ markup already included. `availableMicros` is the balance minus debt, the
 credits held for model calls in flight, and pay-as-you-go compute priced but not
 yet charged. It can be negative, and it is zero while `frozen` (no current plan,
 or a suspended account: the credits are kept and still expire). `grant` is this
-plan period's grant, or `null`. `lots` are the unexpired lots with something
-left, earliest expiry first. `entries` is one page of the journal: each entry's
-amount is unsigned, so read its direction from `kind` (`credit`, `debit`,
-`expire`, `clawback`, `debt_settle`, and on pay as you go `compute`), and
-`debtMicros` is the new debt that entry created. Moving to a smaller plan, or a
-plan ending after an upgrade in the same period, can add a `clawback` entry and
-leave debt. Both `kind`s are kept as sent, so a kind this version does not know
-arrives rather than failing the read.
+plan period's grant, or `null`. After a renewal the new period's grant is issued
+once its invoice is paid, usually about an hour later, and not while the payment
+is declined: until then `grant.grantedMicros` is 0 and only other credit, such
+as a top-up, funds a run. `lots` are the unexpired lots with something left,
+earliest expiry first. `entries` is one page of the journal: each entry's amount
+is unsigned, so read its direction from `kind` (`credit`, `debit`, `expire`,
+`clawback`, `debt_settle`, and on pay as you go `compute`), and `debtMicros` is
+the new debt that entry created. Moving to a smaller plan, or a plan ending
+after an upgrade in the same period, can add a `clawback` entry and leave debt.
+Both `kind`s are kept as sent, so a kind this version does not know arrives
+rather than failing the read.
 
 `before` and `limit` (1 to 100, default 50) are checked before anything is
 sent. The balances and lots are current on every page, not pinned to the first.
@@ -5029,12 +5089,15 @@ retry, so it is a deployment to fix rather than an outage to wait out.
 On a file download, `TooLargeError` has a door out of it. The 64 MiB ceiling is
 on a single transfer, not on the file, so on a download it means *ask for part of it*
 — `readFileChunks` pages a file of any size through the same route. On an upload
-there is no such door: the body **is** the file, so a write past the ceiling has
-to be split by whoever is sending it. Elsewhere (command execution, clipboard
+it means *use `uploadFile`*: to a Linux computer whose image has
+`/usr/bin/python3` it sends a file of up to 2 GiB in chunks and publishes it as
+one file (see [Large resumable uploads](#large-resumable-uploads)). Only where
+that is not available, on a computer that is not Linux or for a file over 2 GiB,
+does the sender have to split the file. Elsewhere (command execution, clipboard
 writes, template documents, other JSON bodies) it means the body itself is too
-big; the message names the cap. `RangeNotSatisfiableError` carries `total`,
-the file's real length off the refusal's own `Content-Range` — which is the
-entire value of a 416, since you asked about a file whose size you did not know.
+big; the message names the cap. `RangeNotSatisfiableError` carries `total`, the
+file's real length off the refusal's own `Content-Range` — which is the entire
+value of a 416, since you asked about a file whose size you did not know.
 
 `OriginResponseError` is 520 alone, and it is the trap in that range: despite the
 neighbouring number it means the platform **was** reached and its answer could
@@ -5826,16 +5889,18 @@ mandala agent run 'Summarize the visible page' --computer workbench --json
 
 Set `MANDALA_MODEL_KEY` to run on your own model-provider key. Unset, the run
 spends the account's AI credits instead, and `--max-cost-usd` (0.25 to 20,
-default 2) caps what it may charge. Set but empty is refused before any
-request, so a secret that failed to load does not quietly spend credits. `--computer`
-is required; the CLI never guesses which desktop to use. `--max-steps` bounds
-desktop actions from 1 through 100; `--model` selects a model and `--system`
-supplies standing instructions (your own key only). Human output includes
-timestamped action/text lines and a final summary with `steps`, `stop`,
-`finished`, and token `usage`; a run on credits adds `cost_usd` to the summary
-and `cost_usd` and `credits_remaining_usd` to each step. A run the credits
-cannot start fails with `insufficient_credits`, whose message and
-`details.top_up_url` name the billing page.
+default 2) sets its budget, which the final model call can still exceed, for
+example when a fallback model is billed too. Set but empty is refused before any
+request, so a secret that failed to load does not quietly spend credits.
+`--computer` is required; the CLI never guesses which desktop to use.
+`--max-steps` bounds desktop actions from 1 through 100, or through 500 with
+`--background` (default 20); `--model` selects a model and `--system` supplies
+standing instructions (your own key only). Human output includes timestamped
+action/text lines and a final summary with `steps`, `stop`, `finished`, and
+token `usage`; a run on credits adds `cost_usd` to the summary and `cost_usd`
+and `credits_remaining_usd` to each step. A run the credits cannot start fails
+with `insufficient_credits`, whose message and `details.top_up_url` name the
+billing page.
 
 Only `finished: true` (`stop: "end_turn"`) exits zero. Any other stop (a step
 limit, refusal, rate limit, credits running out, the cost cap), an error frame,
@@ -5920,9 +5985,10 @@ mandala agent runs list --status running
 `--background` starts the run and exits 0 once it holds the computer, printing
 only its id (`--json`: the run itself, `status: "running"`, as one finite
 result rather than frames). It takes `agent run`'s other options, `--thread`
-included; it is always kept, so `--no-store` is refused. What refuses a run
-before it starts — an unknown computer, one not running or already driven, too
-few credits — fails the command as it would `agent run`.
+included, and its `--max-steps` may be up to 500; it is always kept, so
+`--no-store` is refused. What refuses a run before it starts — an unknown
+computer, one not running or already driven, too few credits — fails the command
+as it would `agent run`.
 
 `agent runs get` reads a run as it stands and exits 0 whatever its status.
 With `--wait` it polls (every 3 seconds, or `--poll-ms`) until the run has

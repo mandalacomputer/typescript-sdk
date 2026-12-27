@@ -217,14 +217,17 @@ export type ErrorMetadata = {
 /**
  * Why an exec that asked for `retainOutput` published no retained result,
  * when a limit is why. `computer_quota` or `account_quota`: that retained quota
- * is full, which clears only when objects expire or are deleted (list them with
- * `results()` and `artifacts()` on the computer), so sending the command again
- * will not help until then. Each object counts as at least 4 KiB against a
- * quota, so a quota can fill while the listed sizes add up to less. `capacity`:
- * shared store capacity was full, which usually clears by itself as objects
- * expire; once the platform's store is full, an account holding more than an
- * equal share of it is refused first, and for that account deleting its own
- * objects is what helps soonest. Open: the platform may add a reason.
+ * is full, which clears when objects expire or are deleted (list them with
+ * `results()` and `artifacts()` on the computer) or, just after a failed
+ * capture or publish, by itself within a few seconds: a failed one stays
+ * charged until it is cleaned up, and no listing shows it. Never send the
+ * command again only to repair its retention. Each object counts as at least 4
+ * KiB against a quota, so a quota can fill while the listed sizes add up to
+ * less. `capacity`: shared store capacity was full, which usually clears by
+ * itself as objects expire; once the platform's store is full, an account
+ * holding more than an equal share of it is refused first, and for that account
+ * deleting its own objects is what helps soonest. Open: the platform may add a
+ * reason.
  */
 export type RetainedOutputReason = 'computer_quota' | 'account_quota' | 'capacity' | (string & {});
 
@@ -738,7 +741,9 @@ export class ModelProviderError extends APIError {
  * with `stop: 'credits_exhausted'`, and its steps stand.
  *
  * Not transient: {@link isTransient} answers false, as it does for every 402.
- * Add credits, or run on your own key.
+ * Add credits, or run on your own key. Just after a plan renews, the new
+ * period's grant may only be waiting for its invoice to be paid:
+ * `client.credits.read()` then shows `grant.grantedMicros` 0.
  */
 export class InsufficientCreditsError extends APIError {
   override name = 'InsufficientCreditsError';
@@ -1282,8 +1287,12 @@ function moveOffer(body: unknown): { possible: boolean } | undefined {
  * class rather than a bare {@link APIError}: a caller who cannot tell a 413
  * from a 400 has no reason to look for the way past it.
  *
- * On an upload there is no such door. The body IS the file, so a write past the
- * ceiling has to be split by whoever is sending it.
+ * For an upload the ceiling is on one {@link Computer.writeFile} request. To a
+ * Linux computer whose image has `/usr/bin/python3`,
+ * {@link Computer.uploadFile} sends a file of up to 2 GiB in chunks and
+ * publishes it as one file ({@link Computer.writeFileChunk} is the same upload
+ * one chunk at a time). Where that is not available (a computer that is not
+ * Linux, or a file over 2 GiB), the sender has to split the file.
  */
 export class TooLargeError extends APIError {
   override name = 'TooLargeError';
@@ -1534,12 +1543,15 @@ export class AcceptedUnconfirmedError extends MandalaError {
 }
 
 /**
- * A wait was cancelled after the platform accepted the call it was waiting on.
+ * A wait was cancelled after the call it was waiting on had been sent.
  *
- * What `snapshots.restore()` rejects with when its `signal` aborts after the
- * platform accepted the restore. Cancelling stopped the wait, not the call:
+ * What `snapshots.restore()` rejects with when its `signal` aborts once the
+ * restore has been sent. Cancelling stopped the wait, not the call:
  * {@link idempotencyKey} and {@link operationId} are that call's own, so read
  * the operation for how it ended, and send the call again only under that key.
+ * Cancelled before the platform answered, it has no {@link operationId}: the
+ * call may have been received and may still be running, so look for its
+ * operation with `operations.list({ idempotencyKey })`.
  * `cause` is the signal's reason (an `AbortError`, the `TimeoutError` of an
  * `AbortSignal.timeout()`, or whatever it was aborted with), never written to,
  * since one signal can cancel several calls. Its `name` is `AbortError`, so

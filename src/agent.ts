@@ -9,11 +9,11 @@
  * It runs on **your** Anthropic or OpenAI key, which the platform never stores: pass it
  * as `modelKey` and it travels on the one request as `X-Model-Key`. Leave
  * `modelKey` out and the run is FUNDED instead: it spends the account's
- * Mandala AI credits, Anthropic only, capped by `maxCostUsd`. A step is
- * one ACTION on the desktop rather than one exchange with the model — several
- * can come out of a single reply, a paused turn costs tokens and no step, and a
- * `bash` call takes no screenshot — so `maxSteps` bounds the loop and bounds
- * what that key is billed only loosely.
+ * Mandala AI credits, Anthropic only, with `maxCostUsd` as its budget. A step
+ * is one ACTION on the desktop rather than one exchange with the model —
+ * several can come out of a single reply, a paused turn costs tokens and no
+ * step, and a `bash` call takes no screenshot — so `maxSteps` bounds the loop
+ * and bounds what that key is billed only loosely.
  */
 
 import {
@@ -35,7 +35,13 @@ export type AgentStep = {
   action?: string;
   /** What the platform did with it, one line. */
   detail?: string;
-  /** Set when the action was refused. The loop continues; the model adapts. */
+  /**
+   * Set when the action failed or was refused. On an Anthropic run the model is
+   * told and the loop goes on, so this is a step that did not work rather than a
+   * run that failed. On an OpenAI run a failed input batch or `bash` call ends
+   * the run as a failure, after the actions the desktop acknowledged; the input
+   * is not replayed.
+   */
   error?: string;
   /**
    * A funded run's cumulative charge so far, in USD, markup included. Absent
@@ -81,8 +87,10 @@ export type AgentUsage = {
  * - `rate_limited` — the account's API rate budget ran out mid-run.
  * - `refusal` — the model declined.
  * - `pause_turn` — the model kept pausing its turn.
- * - `credits_exhausted` — a funded run's AI credits became unavailable.
- * - `max_cost` — a funded run's next model call would pass `maxCostUsd`.
+ * - `credits_exhausted` — a funded run's AI credits were unavailable, or did
+ *   not cover the next model call or a full answer to the last one.
+ * - `max_cost` — the same, for what was left under `maxCostUsd`.
+ *   On either of these, `text` can be an answer that was cut short.
  * - `incomplete` — OpenAI left its response unfinished.
  * - `safety_check` — OpenAI wants an action approved before it goes on.
  *
@@ -117,8 +125,9 @@ export type AgentResult = {
   /**
    * What a funded run charged the account's AI credits, in USD, markup
    * included. Absent on a run on your own key, whose model bill is your
-   * provider's. Can exceed `maxCostUsd` by the last model call: the cap stops
-   * the next call, not one already made.
+   * provider's. Each model call is sized to what is left of `maxCostUsd`, but
+   * the final call can still exceed it, for example when a fallback model is
+   * billed too.
    */
   costUsd?: number;
   /**
@@ -215,15 +224,27 @@ export type AgentArgs = {
    * `system` is refused), and allows `claude-sonnet-5-5` (its default) or
    * `claude-opus-5-5`, and its `prompt` is capped at 64,000 characters. It
    * needs an account that can use AI credits, a supported billing country,
-   * and at least $0.02 of credits for its first model call. Each shortfall is
-   * refused before the run starts, with a different error: an account that
-   * cannot use AI credits is a 400 `APIError`; a missing or unsupported
-   * billing country (or a trial started from an unsupported region) is a 403
-   * `PermissionDeniedError`; a billing country that could not be checked
-   * right now is a 503 `UnavailableError`, which is worth retrying; and only
-   * credits too low for the first call are `InsufficientCreditsError`, whose
-   * `topUpUrl` is where to add more. Running out part-way ends the run with
-   * `stop: 'credits_exhausted'`.
+   * and enough credits for its first model call: about $0.03 on
+   * `claude-sonnet-5-5` or $0.06 on `claude-opus-5-5` with a short prompt, more
+   * with a long one. Each shortfall has a different error, and is refused
+   * before the run starts except as described below: an account that cannot use
+   * AI credits is a 400 `APIError`; a missing or unsupported billing country
+   * (or a trial started from an unsupported region) is a 403
+   * `PermissionDeniedError`; a billing country that could not be checked right
+   * now is a 503 `UnavailableError`, which is worth retrying; and only credits
+   * too low for the first call are `InsufficientCreditsError`, whose `topUpUrl`
+   * is where to add more.
+   *
+   * The credit check before the run counts `prompt` only. When the credits do
+   * not cover the history of `messages` or `threadId` as well, or can no longer
+   * be reserved when the first model call is made, the refusal comes after the
+   * run has started, with nothing spent: `agentStream()` yields it as an
+   * `error` event with `status` 402 and `topUpUrl`, `agent()` and `agentOnce()`
+   * throw `InsufficientCreditsError`, and a background run ends `failed` with
+   * `error.status` 402 and `error.topUpUrl`. A history that does not fit under
+   * `maxCostUsd` ends the run with `stop: 'max_cost'` and no steps instead,
+   * even when the credits are also too low. Running out part-way ends the run
+   * with `stop: 'credits_exhausted'`.
    *
    * Only `undefined` means "use credits". An empty or blank string is refused
    * before the call, so a key read from an environment variable that is set but
@@ -232,9 +253,12 @@ export type AgentArgs = {
   modelKey?: string;
   /**
    * A funded run's budget in USD, from 0.25 to 20; the platform's default is
-   * 2. Checked before each model call, so the run ends with
-   * `stop: 'max_cost'` rather than start a call the cap cannot cover — and the
-   * last call can take the total past it. Ignored on a run on your own key.
+   * 2. Each model call is sized to what is left of it: a call that does not fit
+   * is not sent, and one that fits only with a shorter answer is sent with that
+   * limit. The run ends with `stop: 'max_cost'` in the first case, and in the
+   * second when the answer reaches the limit, so its `text` can be cut short.
+   * The final call can still exceed the budget, for example when a fallback
+   * model is billed too. Ignored on a run on your own key.
    */
   maxCostUsd?: number;
   /** Standing instructions carried into the run. Needs your own `modelKey`. */

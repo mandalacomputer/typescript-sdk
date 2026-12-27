@@ -10,6 +10,7 @@ import type { CliIO } from '../src/cli-runtime.js';
 import {
   AcceptedUnconfirmedError,
   Client,
+  ConnectionInterruptedError,
   isTransient,
   MandalaError,
   NotFoundError,
@@ -620,6 +621,165 @@ describe('snapshots.restore, answered early (OPL-6761)', () => {
     expect(pollRefused).toBeInstanceOf(NotFoundError);
     expect(pollRefused.idempotencyKey).toBe('k-404');
     expect(pollRefused.operationId).toBe(RESTORE_OP);
+  });
+
+  // Restoring a disk snapshot onto a Linux computer that holds secrets is
+  // answered only once the restore has finished, however long that takes.
+  describe('answered only once it has finished', () => {
+    /** A client whose own timeout is 20 ms, and a 200 that takes `ms`. */
+    const slow = (ms: number) => {
+      const rec = recorder(
+        () => new Promise<Response>((done) => setTimeout(() => done(json(ACCEPTED)), ms)),
+      );
+      const client = new Client({
+        apiKey: 'com_test',
+        baseUrl: BASE,
+        fetch: rec.fetch,
+        timeoutMs: 20,
+      });
+      return { rec, client };
+    };
+    const expectInterrupted = (err: unknown, rec: ReturnType<typeof recorder>) => {
+      expect(err).toBeInstanceOf(ConnectionInterruptedError);
+      expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+      const key = rec.last().headers['Idempotency-Key'];
+      expect(key).toBeTruthy();
+      expect((err as ConnectionInterruptedError).idempotencyKey).toBe(key);
+    };
+
+    it('holds the request open past the client timeout, within timeoutMs', async () => {
+      const { rec, client } = slow(80);
+      const ack = await client.snapshots.restore('snap-1');
+      expect(ack.running).toBe(false);
+      expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+    });
+
+    it('leaves the client timeout in force with wait: false, and names the key to resend under', async () => {
+      const { rec, client } = slow(200);
+      const err = await client.snapshots.restore('snap-1', { wait: false }).catch((e) => e);
+      expectInterrupted(err, rec);
+    });
+
+    it('gives up at timeoutMs, and names the key to resend under', async () => {
+      const { rec, client } = slow(400);
+      const started = Date.now();
+      const err = await client.snapshots.restore('snap-1', { timeoutMs: 60 }).catch((e) => e);
+      expectInterrupted(err, rec);
+      // At timeoutMs, not at the client's shorter timeout.
+      expect(Date.now() - started).toBeGreaterThanOrEqual(50);
+    });
+
+    it('takes a fractional timeoutMs longer than the client timeout', async () => {
+      const { rec, client } = slow(40);
+      const ack = await client.snapshots.restore('snap-1', { timeoutMs: 5_000.5 });
+      expect(ack.running).toBe(false);
+      expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+    });
+
+    /** Cancelled with no answer: the key it was sent with, and no operation. */
+    const expectCancelledUnanswered = (err: unknown, reason: unknown, key: string | undefined) => {
+      expect(err).toBeInstanceOf(WaitCancelledError);
+      const e = err as WaitCancelledError;
+      expect(e.name).toBe('AbortError');
+      expect(e.cause).toBe(reason);
+      expect(key).toBeTruthy();
+      expect(e.idempotencyKey).toBe(key);
+      expect(e.message).toContain(key);
+      expect(e.operationId).toBeUndefined();
+    };
+
+    it('names the key when cancelled past the client timeout, before an answer', async () => {
+      const { rec, client } = slow(2_000);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 60);
+      const err = await client.snapshots
+        .restore('snap-1', { signal: controller.signal })
+        .catch((e) => e);
+      expect(rec.routes()).toEqual([['POST', 'snapshots/snap-1/restore']]);
+      expectCancelledUnanswered(
+        err,
+        controller.signal.reason,
+        rec.last().headers['Idempotency-Key'],
+      );
+      // The caller's reason is not written to.
+      expect(controller.signal.reason.idempotencyKey).toBeUndefined();
+    });
+
+    it('names the key when cancelled before an answer with wait: false', async () => {
+      const reason = Object.freeze({ why: 'shutting down' });
+      const controller = new AbortController();
+      const { rec, client } = sdk(() => {
+        queueMicrotask(() => controller.abort(reason));
+        return new Promise<Response>(() => {});
+      });
+      const err = await client.snapshots
+        .restore('snap-1', { wait: false, signal: controller.signal })
+        .catch((e) => e);
+      expectCancelledUnanswered(err, reason, rec.last().headers['Idempotency-Key']);
+    });
+
+    it('gives two restores cancelled through one signal each their own key', async () => {
+      const { rec, client } = slow(2_000);
+      const controller = new AbortController();
+      const both = ['snap-a', 'snap-b'].map((id) =>
+        client.snapshots.restore(id, { signal: controller.signal }).catch((e) => e),
+      );
+      setTimeout(() => controller.abort(), 40);
+      const [a, b] = await Promise.all(both);
+      const keyOf = (id: string) =>
+        rec.calls.find((c) => c.path.includes(id))!.headers['Idempotency-Key'];
+      expect(keyOf('snap-a')).not.toBe(keyOf('snap-b'));
+      expectCancelledUnanswered(a, controller.signal.reason, keyOf('snap-a'));
+      expectCancelledUnanswered(b, controller.signal.reason, keyOf('snap-b'));
+    });
+
+    // The usual "abort the rest on the first failure": the reason is then an
+    // error of this SDK that already names another restore's key.
+    it.each([
+      ['as it was thrown', false],
+      ['frozen', true],
+    ])(
+      "leaves a failed restore's own error alone when it is the reason (%s)",
+      async (_, frozen) => {
+        const { rec, client } = sdk((call) =>
+          call.path.includes('snap-a')
+            ? Promise.reject(new TypeError('fetch failed'))
+            : new Promise<Response>(() => {}),
+        );
+        const controller = new AbortController();
+        const b = client.snapshots.restore('snap-b', { signal: controller.signal }).catch((e) => e);
+        const errA = await client.snapshots.restore('snap-a').catch((e) => e);
+        const keyOf = (id: string) =>
+          rec.calls.find((c) => c.path.includes(id))!.headers['Idempotency-Key'];
+        expect(errA).toBeInstanceOf(ConnectionInterruptedError);
+        expect(errA.idempotencyKey).toBe(keyOf('snap-a'));
+        if (frozen) Object.freeze(errA);
+        controller.abort(errA);
+        expectCancelledUnanswered(await b, errA, keyOf('snap-b'));
+        expect(keyOf('snap-a')).not.toBe(keyOf('snap-b'));
+        expect(errA.idempotencyKey).toBe(keyOf('snap-a'));
+      },
+    );
+
+    it('names the key when the reason is not equal to itself', async () => {
+      const controller = new AbortController();
+      const { rec, client } = sdk(() => {
+        queueMicrotask(() => controller.abort(Number.NaN));
+        return new Promise<Response>(() => {});
+      });
+      const err = await client.snapshots
+        .restore('snap-1', { signal: controller.signal })
+        .catch((e) => e);
+      expectCancelledUnanswered(err, Number.NaN, rec.last().headers['Idempotency-Key']);
+    });
+
+    it('throws the bare reason, and sends nothing, for a signal already aborted', async () => {
+      const { rec, client } = sdk();
+      const signal = AbortSignal.abort();
+      const err = await client.snapshots.restore('snap-1', { signal }).catch((e) => e);
+      expect(err).toBe(signal.reason);
+      expect(rec.routes()).toEqual([]);
+    });
   });
 
   describe('cancelled after the platform accepted it', () => {
