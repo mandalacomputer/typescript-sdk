@@ -520,7 +520,38 @@ describe('mandala api-keys', () => {
     const h = cli();
     const r = await h.run(['api-keys', 'revoke', 'key-a1b2c3d4e5f6', '--json']);
     expect(h.rec.routes()).toEqual([['DELETE', 'api-keys/key-a1b2c3d4e5f6']]);
-    expect(r.json.data).toEqual({ id: 'key-a1b2c3d4e5f6', revoked: true, webhooks: [] });
+    expect(r.json.data).toEqual({
+      id: 'key-a1b2c3d4e5f6',
+      revoked: true,
+      webhooks: [],
+      public_urls: [],
+    });
+    expect(r.err).not.toContain('public URL');
+  });
+
+  it('names the public URLs a revoked key leaves as they are', async () => {
+    const row = {
+      id: 'pub-1',
+      computer_id: 'vm-1',
+      url: 'https://demo.example.com',
+      port: 3000,
+      access: 'public',
+    };
+    const one = cli(() => json({ ok: true, webhooks: [], public_urls: [row] }));
+    const r = await one.run(['api-keys', 'revoke', 'key-a1b2c3d4e5f6', '--json']);
+    expect(r.code).toBe(0);
+    expect(r.json.data.public_urls).toEqual([row]);
+    expect(r.err).toContain(
+      '1 public URL was made or changed through this key and stays as it is: ' +
+        'make private or delete any you no longer want.',
+    );
+    const two = cli(() =>
+      json({ ok: true, public_urls: [row, { ...row, id: 'pub-2', access: 'private' }] }),
+    );
+    const both = await two.run(['api-keys', 'revoke', 'key-a1b2c3d4e5f6']);
+    expect(both.err).toContain(
+      '2 public URLs were made or changed through this key and stay as they are',
+    );
   });
 
   it.each([

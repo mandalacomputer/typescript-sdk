@@ -296,6 +296,27 @@ describe('computers guest-token', () => {
     expect(h.rec.calls.find((c) => c.method === 'PUT')?.body).toEqual({ enabled: true });
   });
 
+  it('says how to fetch a token, except on a macOS computer, where none can be', async () => {
+    const linux = await harness().run(['computers', 'guest-token', ID], false);
+    expect(linux.out).toContain('fetch from inside the computer: GET ');
+    expect(linux.out).not.toContain('macOS');
+    const mac = { ...COMPUTER, os: 'macos' };
+    const respond: Responder = (call) =>
+      call.method === 'GET' && call.path === '/computers'
+        ? json([mac])
+        : call.method === 'GET' && call.path === `/computers/${ID}`
+          ? json(mac)
+          : anyRoute(call);
+    for (const args of [[ID], [ID, 'on']]) {
+      const said = await harness(respond).run(['computers', 'guest-token', ...args], false);
+      expect(said.code).toBe(0);
+      expect(said.out).toContain('no effect on a macOS computer');
+      expect(said.out).not.toContain('fetch from inside');
+    }
+    const asJson = await harness(respond).run(['computers', 'guest-token', ID]);
+    expect(asJson.frame.data).toEqual(GUEST_TOKEN_SETTING);
+  });
+
   it('refuses a state other than on or off before any request', async () => {
     const h = harness();
     const result = await h.run(['computers', 'guest-token', ID, 'maybe']);

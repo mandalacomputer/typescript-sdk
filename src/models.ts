@@ -472,10 +472,13 @@ const stamp = (v: unknown): string | undefined => {
  * a restart or a move to another workspace reissues both (a stop and a start
  * do not). On every computer of the account, both are reissued when anyone is
  * removed from the account, someone is lowered to viewer, the account or
- * someone on it is suspended, or a credential is revoked as leaked. Losing
- * seats reissues both when a member or owner loses a seat, and only
- * `viewToken` when only viewers do. After a reissue the old credential is
- * refused for new connections, and open desktop, terminal and event sockets
+ * someone on it is suspended, a credential is revoked as leaked, required
+ * two-factor authentication is turned on
+ * (`account.updatePolicy({ requireMfa: true })`) while anyone on the account
+ * has none, or someone on an account that requires it turns theirs off or has
+ * it removed. Losing seats reissues both when a member or owner loses a seat,
+ * and only `viewToken` when only viewers do. After a reissue the old credential
+ * is refused for new connections, and open desktop, terminal and event sockets
  * of the computer are closed. So an embed can stop working with no restart:
  * do not cache these values. Read the computer again (`refresh()`, or
  * `computers.get`) for fresh ones.
@@ -484,10 +487,22 @@ export type VncConnect = {
   /**
    * Websocket URL of the desktop, full control. Its credential is
    * {@link token}; the URL may also carry it as `?token=`, a deprecated form it
-   * is not promised to keep.
+   * is not promised to keep. The number of desktop connections open at once is
+   * limited: see {@link viewUrl}.
    */
   url: string;
-  /** Websocket URL of the desktop, watch only. Its credential is {@link viewToken}. */
+  /**
+   * Websocket URL of the desktop, watch only. Its credential is {@link viewToken}.
+   *
+   * At most 16 desktop connections can be open to one computer at once, counting
+   * {@link url}, this URL and every open {@link embedUrl} viewer, and at most 12
+   * of them may be watch-only or through a share link. Across all of one
+   * account's computers on the same server the limits are 48 and 40, and a busy
+   * server can allow fewer. They count against the account that owns the
+   * computer, whoever is connected. A connection past a limit is refused with a
+   * 409 on the upgrade, with no `reason`: retrying does not help until an open
+   * connection closes. These limits do not apply to a macOS computer.
+   */
   viewUrl: string;
   /**
    * The controlling credential: of {@link url}, {@link terminalUrl} and
@@ -500,6 +515,10 @@ export type VncConnect = {
    * The platform's hosted viewer, watch-only, for an `<iframe>`. The credential
    * is in the URL fragment, which browsers never send to a server — so it stays
    * out of access logs and out of `Referer` on everything the page then loads.
+   *
+   * Each open viewer is a watch-only desktop connection, and at most 12 of those
+   * can be open to one computer at once (not on macOS): see {@link viewUrl}. An
+   * embed with more viewers than that turns the rest away.
    */
   embedUrl: string;
   /**
@@ -3483,13 +3502,16 @@ export type Webhook = {
    * moved to a plan without webhooks. A `plan` subscription is enabled again,
    * oldest first, as many as the plan allows, when the account chooses a plan
    * that includes webhooks; until then `enabled: true` is refused (402).
-   * `creator_removed` when the person in {@link createdBy} was removed from the
-   * account, left it, or was made a viewer; `key_revoked` when the API key in
-   * {@link createdBy} was revoked as leaked from the dashboard, or when that key
-   * belongs to a connected app (OAuth) whose grant was revoked because its
-   * refresh token was used again after it had been exchanged (a repeat inside
-   * the short grace window that follows the exchange is only refused, and
-   * disables nothing); `session_revoked` when the dashboard session
+   * `creator_removed` when the person behind {@link createdBy}, or the person
+   * who last turned it back on, was removed from the account, left it, or was
+   * made a viewer; `key_revoked` when the API key it was made, retargeted or
+   * last turned back on through was revoked as leaked from the dashboard, or
+   * when that key belongs to a connected app (OAuth) whose grant was revoked
+   * because its refresh token was used again after it had been exchanged (a
+   * repeat inside the short grace window that follows the exchange is only
+   * refused, and disables nothing). No field names whoever last turned it back
+   * on, so either reason can appear while {@link createdBy} is still active;
+   * `session_revoked` when the dashboard session
    * it was made, retargeted or turned back on from was signed out as leaked;
    * `pre_verification` when it was made, retargeted or turned back on before
    * that person's email was verified, and the first proof of the address (a
@@ -3520,12 +3542,13 @@ export type Webhook = {
   /**
    * Who created it, or last changed its `url`: the email of the person signed
    * in to the dashboard, or `apikey:` and the `key-` id of the API key used.
-   * Theirs is the removal, demotion or leaked key that disables it with
-   * {@link disabledReason} `creator_removed` or `key_revoked`; a leaked
-   * dashboard session it was made, retargeted or turned back on from disables
-   * it with `session_revoked`. `null` to a
-   * workspace-scoped key when it was a person, whose address such a key is not
-   * told. Absent on a platform that does not send it.
+   * Their removal, demotion to viewer or leaked key disables it with
+   * {@link disabledReason} `creator_removed` or `key_revoked`, and so does that
+   * of whoever last turned it back on with an update, whom no field names; a
+   * leaked dashboard session it was made, retargeted or turned back on from
+   * disables it with `session_revoked`. `null` to a workspace-scoped key when it
+   * was a person, whose address such a key is not told. Absent on a platform
+   * that does not send it.
    */
   createdBy?: string | null;
   createdAt: string;
@@ -3911,12 +3934,22 @@ export type SshAccess = {
   /** The computer has yet to receive the current setting and key list. */
   pending: boolean;
   /**
-   * How many keys may log in: the keys of the account's active owners and
-   * members, less keys bound to another account and those of seat-suspended
-   * members. `0` while off.
+   * How many keys the account has for this computer: the keys of its owners and
+   * members, less keys bound to another account and those of anyone whose
+   * invitation is not yet accepted, who is suspended, or whose seat is
+   * suspended. Not all of them can necessarily log in: see `keysPushed`. `0`
+   * while SSH is off, and while the account is suspended.
    */
   keyCount: number;
-  /** How many of those the computer is given; lower than `keyCount` only past the per-computer cap. */
+  /**
+   * How many of those the computer is given; only these can log in. Lower than
+   * `keyCount` in two cases. While the account requires two-factor
+   * authentication (`requireMfa` in the account policy), the keys of a person
+   * who has not set it up are counted in `keyCount` but left out here until
+   * they do. And when more than 200 keys remain, the most one computer accepts,
+   * the keys of the members who joined most recently, and each person's newest
+   * keys, are left out.
+   */
   keysPushed: number;
   /**
    * Why the computer refused the current setting, or, on a macOS computer, that
@@ -3951,16 +3984,21 @@ export function toSshAccess(d: Record<string, unknown>): SshAccess {
  * A guest token may not run commands (`exec`), send input, write or upload
  * files, open browser connections or change SSH access (403). It ends early
  * when an API key or connected app that could reach the computer is revoked or
- * the key expires, and none is issued there for ten minutes after.
+ * the key expires, or when an SSH key that could log in to the computer is
+ * removed, and none is issued there for ten minutes after.
  */
 export type GuestTokenSetting = {
-  /** Whether programs on the computer may fetch a guest token. On by default. */
+  /**
+   * Whether programs on the computer may fetch a guest token. On by default.
+   * Also `true` by default on a macOS computer, where it has no effect.
+   */
   enabled: boolean;
   /** How many unexpired guest tokens the computer holds. */
   activeTokens: number;
   /**
    * The address a program on the computer fetches a token from, sending the
    * header `Mandala-Metadata: true`. Reachable only from inside the computer.
+   * Nothing answers it on a macOS computer: the connection times out.
    */
   tokenUrl: string;
   raw: Record<string, unknown>;
@@ -5506,6 +5544,20 @@ export type ApiKeyRevokedWebhook = {
   enabled: boolean;
 };
 
+/** A public URL made or changed through a key, as its revoke lists it. */
+export type ApiKeyRevokedPublicUrl = {
+  /** The public URL, as {@link PublicUrls.list} lists it. */
+  id: string;
+  /** The computer it opens. */
+  computerId: string;
+  /** The address it answers on. */
+  url: string;
+  /** The port on the computer it leads to. */
+  port: number;
+  /** Who may open it. The revoke does not change it. */
+  access: PublicUrlAccess;
+};
+
 /** What revoking an API key answers. */
 export type ApiKeyRevoked = {
   /**
@@ -5516,6 +5568,16 @@ export type ApiKeyRevoked = {
    * there are none, and from a platform that does not list them.
    */
   webhooks: ApiKeyRevokedWebhook[];
+  /**
+   * The public URLs on this account made through the revoked key, or that it
+   * last made public or moved to another port, oldest first; for a
+   * workspace-scoped key, only those in its workspace. THE REVOKE LEAVES THEM AS
+   * THEY ARE: make private or delete any you no longer want with
+   * `client.publicUrls.update(computerId, id, { access: 'private' })` or
+   * `client.publicUrls.delete(computerId, id)`. Empty when there are none, and
+   * from a platform that does not list them.
+   */
+  publicUrls: ApiKeyRevokedPublicUrl[];
   raw: Record<string, unknown>;
 };
 
@@ -5526,17 +5588,24 @@ export type ApiKeyRevoked = {
  * re-own or delete.
  */
 export function toApiKeyRevoked(d: unknown, keyId: string): ApiKeyRevoked {
+  const body = isRecord(d) ? d : {};
+  return {
+    webhooks: revokedWebhooks(body.webhooks, keyId),
+    publicUrls: revokedPublicUrls(body.public_urls, keyId),
+    raw: { ...body },
+  };
+}
+
+function revokedWebhooks(rows: unknown, keyId: string): ApiKeyRevokedWebhook[] {
   const unreadable = (why: string): never => {
     throw new MandalaError(
       `${keyId} was revoked, but the webhooks made through it could not be read from the answer ` +
         `(${why}): list them with webhooks.list()`,
     );
   };
-  const body = isRecord(d) ? d : {};
-  const rows = body.webhooks;
-  if (rows === undefined || rows === null) return { webhooks: [], raw: { ...body } };
+  if (rows === undefined || rows === null) return [];
   if (!Array.isArray(rows)) return unreadable('webhooks is not a list');
-  const webhooks = rows.map((row, i): ApiKeyRevokedWebhook => {
+  return rows.map((row, i): ApiKeyRevokedWebhook => {
     if (!isRecord(row) || typeof row.id !== 'string' || !row.id) {
       return unreadable(`webhook ${i} has no id`);
     }
@@ -5546,7 +5615,34 @@ export function toApiKeyRevoked(d: unknown, keyId: string): ApiKeyRevoked {
     }
     return { id: row.id, url: str(row.url), enabled: enabled === WIRE.TRUE };
   });
-  return { webhooks, raw: { ...body } };
+}
+
+function revokedPublicUrls(rows: unknown, keyId: string): ApiKeyRevokedPublicUrl[] {
+  const unreadable = (why: string): never => {
+    throw new MandalaError(
+      `${keyId} was revoked, but the public URLs made through it could not be read from the ` +
+        `answer (${why}): list each computer's with publicUrls.list(computerId)`,
+    );
+  };
+  if (rows === undefined || rows === null) return [];
+  if (!Array.isArray(rows)) return unreadable('public_urls is not a list');
+  return rows.map((row, i): ApiKeyRevokedPublicUrl => {
+    if (!isRecord(row) || typeof row.id !== 'string' || !row.id) {
+      return unreadable(`public URL ${i} has no id`);
+    }
+    const { id, computer_id: computerId, url, port, access } = row;
+    if (typeof computerId !== 'string' || !computerId) {
+      return unreadable(`public URL ${i} has no computer_id`);
+    }
+    if (typeof url !== 'string' || !url) return unreadable(`public URL ${i} has no url`);
+    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return unreadable(`public URL ${i} has no port from 1 to 65535`);
+    }
+    if (access !== 'public' && access !== 'private') {
+      return unreadable(`public URL ${i} does not say whether it is public or private`);
+    }
+    return { id, computerId, url, port, access };
+  });
 }
 
 const nullableText = (v: unknown, what: string): string | null => {
@@ -6154,7 +6250,8 @@ export type AccountPolicy = {
    * Everyone on the account needs two-factor authentication to use it. A
    * member without it is refused on this account, by every credential acting
    * with their role, with a 403 whose `code` is `MFA_REQUIRED`, until they set
-   * it up. Their other accounts are not affected.
+   * it up. Their SSH keys are also refused on this account's computers until
+   * then. Their other accounts are not affected.
    */
   requireMfa: boolean;
   /**
@@ -6254,7 +6351,10 @@ export type AuditActor = {
   keyId: string | null;
   /** The `op_…` label of the staff member behind an operator action or a support session. */
   operator: string | null;
-  /** The address the request came from, when it was known. */
+  /**
+   * The address the request came from, when it was known. `null` on an account
+   * other than the one the person was working in, and for staff and the platform.
+   */
   ip: string | null;
 };
 
@@ -6267,8 +6367,12 @@ export type AuditEntry = {
   /** `object.verb`, such as `computer.start`, `member.role_changed` or `result.evicted`. An open set. */
   action: string;
   /**
-   * What it was done to (a computer, snapshot, key, secret, workspace or member, or the name of
-   * a policy switch), or `null` when the entry is about the account as a whole.
+   * What it was done to: a computer, snapshot, key, secret, workspace or member id or address,
+   * or the name of a policy switch. For most entries about the account as a whole it is the
+   * account's own id (`acc-…`), as for `plan.changed`, `account.renamed`,
+   * `account.closure_requested`, `desktop_credentials.rotated` and `computer.deletion_warned`.
+   * `null` when the entry names no one thing, as for `result.evicted`, `audit_log.export` and
+   * `session.signed_in`, or a create that made nothing.
    */
   target: string | null;
   result: AuditResult;
@@ -6293,9 +6397,14 @@ export type AuditGap = {
    * given up on and will never appear in the log or the export.
    * `row-limit-refused`: the oldest refused entries were removed because the
    * account passed its ceiling (refused entries are removed first).
+   * `row-limit-sign-ins` and `row-limit-switches`: the oldest sign-ins
+   * (`session.signed_in`) or account switches (`session.switched_in`) were
+   * removed because the account was still over its ceiling with no refused
+   * entry left to remove; the two are removed together, oldest first.
    * `row-limit`: the oldest other entries were removed because the account
-   * was still over its ceiling with no refused entry left to remove. An open
-   * set.
+   * was still over its ceiling with none of these left to remove. A
+   * `row-limit` gap recorded before `row-limit-sign-ins` existed can include
+   * sign-ins. An open set.
    */
   reason: string;
 };

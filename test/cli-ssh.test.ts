@@ -1292,6 +1292,19 @@ describe('mandala ssh-key, ssh-access, ssh-config', () => {
     );
   });
 
+  it('says why fewer keys were delivered than the account has', async () => {
+    const short = { ...SSH_ACCESS, key_count: 3, keys_pushed: 2 };
+    const read = await cli(['ssh-access', 'demo'], { respond: withSsh(short) });
+    expect(read.out).toBe(
+      'SSH is on for demo\n  keys: 2 of 3 delivered\n' +
+        '  a key that is not delivered cannot log in: its owner has not set up the two-factor ' +
+        'authentication this account requires (dashboard, Settings, Security), or the account has ' +
+        'more than the 200 keys one computer accepts\n',
+    );
+    const asJson = await cli(['ssh-access', 'demo', '--json'], { respond: withSsh(short) });
+    expect(JSON.parse(asJson.out).data).toEqual(short);
+  });
+
   it('prints the config snippet, or writes it', async () => {
     const printed = await cli(['ssh-config', 'demo']);
     const kh = knownHostsPath(printed.home);

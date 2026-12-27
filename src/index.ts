@@ -241,6 +241,7 @@ export type {
   ApiKey,
   ApiKeyCreated,
   ApiKeyRevoked,
+  ApiKeyRevokedPublicUrl,
   ApiKeyRevokedWebhook,
   AuditActor,
   AuditActorType,

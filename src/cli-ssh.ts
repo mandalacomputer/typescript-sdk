@@ -1475,7 +1475,15 @@ export function accessLines(label: string, access: SshAccess, os: string): strin
   if (access.available === false) lines.push(`  ${cannotRunSsh(label, os)}`);
   else if (access.available === null)
     lines.push(`  whether ${label} can run SSH is not known yet; it is checked at its next start`);
-  if (access.enabled) lines.push(`  keys: ${access.keysPushed} of ${access.keyCount} delivered`);
+  if (access.enabled) {
+    lines.push(`  keys: ${access.keysPushed} of ${access.keyCount} delivered`);
+    if (access.keysPushed < access.keyCount)
+      lines.push(
+        '  a key that is not delivered cannot log in: its owner has not set up the two-factor ' +
+          'authentication this account requires (dashboard, Settings, Security), or the account has ' +
+          'more than the 200 keys one computer accepts',
+      );
+  }
   if (access.pending)
     lines.push("  pending: the computer's host has not received the current setting yet");
   // On a macOS computer the error only repeats the line above.

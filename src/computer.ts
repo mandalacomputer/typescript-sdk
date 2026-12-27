@@ -7015,9 +7015,13 @@ export class Computer {
   /**
    * Switch SSH on or off for this computer. Keys are managed on
    * `client.sshKeys`; switching on lets the registered keys of the account's
-   * owners and members log in as `user`, except keys bound to another account
-   * and the keys of a member whose seat is suspended. Viewers' keys never log
-   * in. On a macOS computer this is a {@link ConflictError} (409, reason
+   * owners and members log in as `user`, except keys bound to another account;
+   * the keys of anyone whose invitation is not yet accepted, who is suspended,
+   * or whose seat is suspended; and, while the account requires two-factor
+   * authentication, the keys of anyone who has not set it up. No key logs in
+   * while the account is suspended. Viewers' keys never log in.
+   * {@link SshAccess.keysPushed} is how many keys can log in. On a macOS
+   * computer this is a {@link ConflictError} (409, reason
    * `unsupported_on_macos`) and nothing is stored.
    */
   async setSshAccess(enabled: boolean, opts: CallOptions = {}): Promise<SshAccess> {
@@ -7050,8 +7054,15 @@ export class Computer {
    * upload a file, open or renew a browser connection, or change SSH access:
    * each is a `PermissionDeniedError` (403, no `reason`). Use an API key
    * for those. A token also ends early when an API key or connected app that
-   * could reach the computer is revoked or the key expires, and no new one is
-   * issued there for ten minutes after.
+   * could reach the computer is revoked or the key expires, or when an SSH key
+   * that could log in to the computer is removed, and no new one is issued
+   * there for ten minutes after.
+   *
+   * Not on a macOS computer: nothing answers the token address there and a
+   * connection to it times out, so its programs cannot fetch a token. The
+   * setting still reads for one, `enabled: true` by default with the same
+   * `tokenUrl`, but has no effect. Use an API key limited to that computer
+   * (`computerIds`) instead.
    */
   async guestTokenSetting(opts: CallOptions = {}): Promise<GuestTokenSetting> {
     const path = P.computerAction(this.id, 'guest-token');
@@ -7068,8 +7079,9 @@ export class Computer {
    * at once: each answers 401 from its next request.
    * {@link GuestTokenSettingChange.revoked} says how many that was — the
    * switch to reach for when a token may have leaked. `true` lets the computer
-   * fetch them again. Owners only (a `PermissionDeniedError` otherwise), and
-   * not with a guest token.
+   * fetch them again. On a macOS computer the setting is saved but has no
+   * effect, since its programs cannot fetch a guest token. Owners only (a
+   * `PermissionDeniedError` otherwise), and not with a guest token.
    */
   async setGuestTokenEnabled(
     enabled: boolean,

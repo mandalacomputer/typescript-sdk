@@ -201,6 +201,71 @@ describe('apiKeys.revoke', () => {
     expect((err as Error).message).toMatch(/^key-a1b2c3d4e5f6 was revoked, but/);
     expect((err as Error).message).toMatch(why);
   });
+
+  const row = {
+    id: 'pub-1',
+    computer_id: 'vm-1',
+    url: 'https://demo.example.com',
+    port: 3000,
+    access: 'public',
+  };
+
+  it('answers the public URLs made through the key, which it leaves as they are', async () => {
+    const { client } = revoked({
+      ok: true,
+      webhooks: [],
+      public_urls: [row, { ...row, id: 'pub-2', port: 65535, access: 'private' }],
+    });
+    const answer = await client.apiKeys.revoke('key-a1b2c3d4e5f6');
+    expect(answer.publicUrls).toEqual([
+      {
+        id: 'pub-1',
+        computerId: 'vm-1',
+        url: 'https://demo.example.com',
+        port: 3000,
+        access: 'public',
+      },
+      {
+        id: 'pub-2',
+        computerId: 'vm-1',
+        url: 'https://demo.example.com',
+        port: 65535,
+        access: 'private',
+      },
+    ]);
+  });
+
+  it('answers no public URLs from a platform that does not list them', async () => {
+    const { client } = revoked({ ok: true, webhooks: [] });
+    expect((await client.apiKeys.revoke('key-a1b2c3d4e5f6')).publicUrls).toEqual([]);
+  });
+
+  it('reads the public URLs when the webhooks are absent', async () => {
+    const { client } = revoked({ ok: true, public_urls: [row] });
+    const answer = await client.apiKeys.revoke('key-a1b2c3d4e5f6');
+    expect(answer.webhooks).toEqual([]);
+    expect(answer.publicUrls.map((u) => u.id)).toEqual(['pub-1']);
+  });
+
+  it.each([
+    ['pub-1', /public_urls is not a list/],
+    [['pub-1'], /public URL 0 has no id/],
+    [[{ ...row, id: '' }], /public URL 0 has no id/],
+    [[row, { ...row, computer_id: undefined }], /public URL 1 has no computer_id/],
+    [[{ ...row, url: null }], /public URL 0 has no url/],
+    [[{ ...row, port: 0 }], /public URL 0 has no port/],
+    [[{ ...row, port: 65536 }], /public URL 0 has no port/],
+    [[{ ...row, port: '3000' }], /public URL 0 has no port/],
+    [[{ ...row, access: 'open' }], /public URL 0 does not say/],
+  ])('says the key was revoked when the public URLs are unreadable (%j)', async (urls, why) => {
+    const { client } = revoked({ ok: true, webhooks: [], public_urls: urls });
+    const err = await client.apiKeys.revoke('key-a1b2c3d4e5f6').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MandalaError);
+    expect((err as Error).message).toMatch(
+      /^key-a1b2c3d4e5f6 was revoked, but the public URLs made through it could not be read/,
+    );
+    expect((err as Error).message).toMatch(why);
+  });
 });
 
 describe('retained listings', () => {
