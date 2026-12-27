@@ -36,7 +36,12 @@ This is the summary you read to decide whether to upgrade.
   says that a macOS computer ignores it and clicks once; use `doubleClick()` or
   `tripleClick()` there.
 - The docs of `paste()` and `type()` and the README say that a macOS computer
-  refuses `paste()` with `unsupported_on_macos`.
+  refuses `paste()` with `unsupported_on_macos`. The README said that the
+  clipboard works on every computer.
+- The documentation of `click()` and `scroll()` and the README say that, without
+  a coordinate, a macOS computer acts where the API last put the pointer, and
+  refuses the action with a 400 while the cursor position is not known, as on a
+  new computer.
 - The documentation and range error of `holdKey()` say that a macOS computer
   holds a key for at most 10 seconds per call; other computers allow 30.
 - `inputBatch()` on a macOS computer: a fractional coordinate or scroll distance
@@ -49,7 +54,8 @@ This is the summary you read to decide whether to upgrade.
 - The README and `UnavailableError` describe the 503 with `code: "host_full"`: a
   macOS create or clone refused because the account's Mac is full. Nothing was
   created, and it clears only by deleting a macOS computer or, for a create,
-  asking for less memory.
+  asking for less memory. The README also says to compare the sizes before
+  deleting a computer to clone a snapshot, because it frees only its own memory.
 - The `ConflictError` documentation and the README name every 409 without a
   `reason` that can end without a change by the caller: `TRIAL_CREATE_PENDING`,
   `store_not_encrypted` on a create or clone, and a macOS create refused because
@@ -68,7 +74,9 @@ This is the summary you read to decide whether to upgrade.
 - The documentation of `apiKeys.revoke()` and the `mandala api-keys revoke` help
   say what else a revoke stops (agent schedules acting as the key, guest tokens
   on the computers it could reach, SSH keys added through it), and the README
-  and `revoke()` say how to rotate a key without pausing schedules.
+  and `revoke()` say how to rotate a key without pausing schedules. For a key
+  that had already expired, guest tokens ended at its expiry, and revoking it
+  later does not end the ones issued since.
 - The documentation of `sshKeys.remove()` and `guestTokenSetting()` and the
   README say that removing an SSH key ends the guest tokens of every computer it
   could log in to, and that none is issued there for ten minutes.
@@ -104,7 +112,7 @@ This is the summary you read to decide whether to upgrade.
 - Cancelling `snapshots.restore()` with its `signal` before the platform answered
   rejects with a `WaitCancelledError` carrying the `idempotencyKey` the restore
   was sent with, and no `operationId`: it may still be running, so send it again
-  only under that key. It threw the signal's bare reason, which names no key.
+  only under that key. It threw the signal's bare reason, which does not name it.
   `mandala snapshots restore` prints the key on Ctrl-C there too.
 - Cancelling a call that carries an idempotency key no longer writes that key
   onto the signal's reason. Where the reason was the
@@ -120,7 +128,8 @@ This is the summary you read to decide whether to upgrade.
   `uploadFile` (Linux, up to 2 GiB) instead of saying there is no way through.
 - The documentation of `snapshots.retention()` says that moving to a smaller
   paid plan deletes the automatic snapshots outside the new window within about
-  an hour, for good, and what happens when a subscription lapses. `Retention`
+  an hour, for good, and what happens when a subscription lapses, and when a
+  smaller plan bought meanwhile lapses too. `Retention`
   says which accounts read all zeros: one on no plan, or on a trial. A
   pay-as-you-go account has no subscription and keeps 7 daily automatic
   snapshots. Neither says any more that a snapshot taken by hand is kept until
@@ -158,7 +167,10 @@ This is the summary you read to decide whether to upgrade.
   listed.
 - The activities documentation says that each input or shell command a
   managed-agent run sends to the desktop is its own row with channel
-  `managed-agent`, besides the run's one summary row (route `agent`).
+  `managed-agent`, besides the run's one summary row (route `agent`). It also
+  says that a run's screenshots are not recorded as activities, and that a
+  background or scheduled run keeps each step's screenshot for up to seven days,
+  for replay in the dashboard.
 - The README and `--max-steps` help say that `agent run --background` accepts up
   to 500 steps; other runs accept up to 100.
 

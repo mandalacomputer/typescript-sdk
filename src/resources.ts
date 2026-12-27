@@ -1351,8 +1351,9 @@ export class Snapshots {
       );
     } catch (err) {
       // The transport throws the caller's own reason for a cancellation, which
-      // names no key. Any other error is the platform's answer or a failure
-      // that already says what is known.
+      // does not name this restore's key (it can be another call's error, naming
+      // that call's). Any other error is the platform's answer or a failure that
+      // already says what is known.
       if (signal?.aborted && Object.is(err, signal.reason))
         throw restoreCancelledUnanswered(err, key);
       throw err;
@@ -1747,7 +1748,10 @@ export class Snapshots {
    * more days, and the account's owners are emailed the date it ends. After
    * that, an account with no plan keeps the last 7 daily automatic snapshots,
    * and one that bought a smaller plan meanwhile keeps what that plan keeps;
-   * the rest are deleted. This method does not report that grace period.
+   * the rest are deleted. If that smaller plan lapses too before the emailed
+   * date, the date does not move and no new email is sent, so what it kept can go
+   * less than 30 days after its own lapse. This method does not report that grace
+   * period.
    *
    * See {@link Retention} for what the three numbers select.
    */
@@ -3678,9 +3682,13 @@ export class ApiKeys {
    *   with `agentSchedules.resume()` from a client using another key, which it
    *   then acts as. To rotate a key without pausing them, call
    *   `agentSchedules.update()` on each with the new key before revoking the old
-   *   one. A schedule that was already paused keeps its own reason.
+   *   one. Read the schedules just before (`agentSchedules.list()`): the update
+   *   writes the value you send over any newer edit. A schedule that was already
+   *   paused keeps its own reason.
    * - Guest tokens end at once on every computer the key could reach, and none
-   *   is issued there for ten minutes.
+   *   is issued there for ten minutes. For a key that had already expired, both
+   *   count from its expiry: revoking it later does not end the tokens issued
+   *   since.
    * - SSH keys added through the key are removed.
    */
   async revoke(keyId: string, opts: CallOptions = {}): Promise<ApiKeyRevoked> {
