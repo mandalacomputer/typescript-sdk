@@ -9,6 +9,12 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `apiKeys.revoke()` answers `publicUrls`, the public URLs made or changed
+  through the revoked key, which stay as they are; `mandala api-keys revoke`
+  reports them and includes `public_urls` in its result.
+
 ### Fixed
 
 - `suspendNotStarted(err)` answers true for the 507
@@ -49,6 +55,46 @@ This is the summary you read to decide whether to upgrade.
   `store_not_encrypted` on a create or clone, and a macOS create refused because
   the account's Mac is out of service. The documentation said that only the
   first one clears. `isTransient` is unchanged.
+- `mandala computers guest-token` no longer tells you to fetch a token from
+  inside a macOS computer, where the address never answers; it says the setting
+  has no effect there. The README and the `guestTokenSetting()`,
+  `setGuestTokenEnabled()` and `tokenUrl` docs say the same, and to use an API
+  key limited to that computer.
+- `SshAccess.keyCount`, `SshAccess.keysPushed` and `setSshAccess()` say that,
+  while the account requires two-factor authentication, the keys of a person
+  who has not set it up are counted but not delivered and cannot log in.
+  `mandala ssh-access` explains why fewer keys were delivered than the account
+  has.
+- The documentation of `apiKeys.revoke()` and the `mandala api-keys revoke` help
+  say what else a revoke stops (agent schedules acting as the key, guest tokens
+  on the computers it could reach, SSH keys added through it), and the README
+  and `revoke()` say how to rotate a key without pausing schedules.
+- The documentation of `sshKeys.remove()` and `guestTokenSetting()` and the
+  README say that removing an SSH key ends the guest tokens of every computer it
+  could log in to, and that none is issued there for ten minutes.
+- The documentation of `vnc` and `account.updatePolicy()` says that turning
+  `requireMfa` on while anyone on the account has no two-factor authentication,
+  or someone on such an account later losing theirs, reissues the desktop
+  credentials of every computer of the account, which ends saved desktop and
+  terminal URLs and published `embedUrl`s, and that the SSH keys of people
+  without it are refused until they set it up.
+- The documentation of `vnc.url`, `vnc.viewUrl` and `vnc.embedUrl` states how
+  many desktop connections can be open at once (16 per computer, 12 of them
+  watch-only or shared) and that one past the limit is refused with a 409.
+- Audit-log gaps: `AuditGap.reason` also describes `row-limit-sign-ins` and
+  `row-limit-switches`, the oldest sign-ins and account switches removed once no
+  refused entry is left. `row-limit` now means other entries, removed only after
+  those; an older `row-limit` gap can include sign-ins.
+- The documentation of `AuditEntry.target` said it is `null` for entries about
+  the account as a whole. Most of those entries, such as `plan.changed`, carry
+  the account's own id; `null` means the entry names no one thing, such as
+  `session.signed_in`.
+- The audit log's descriptions (README and doc comments) cover password and
+  two-factor changes, SSH keys, reissued desktop credentials and what the
+  platform did on its own, and say when `actor.ip` is `null`.
+- `Webhook.disabledReason` and `Webhook.createdBy` say that `creator_removed`
+  and `key_revoked` also cover the person, API key or connected app that last
+  turned the subscription back on, whom no field names.
 
 ## [0.37.0] - 2026-12-23
 

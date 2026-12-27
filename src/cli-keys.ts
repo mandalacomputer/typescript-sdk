@@ -107,14 +107,33 @@ export async function apiKeysRevoke(
   id: string,
   signal: AbortSignal,
 ): Promise<number> {
-  const { webhooks } = await client.apiKeys.revoke(id, { signal });
+  const { webhooks, publicUrls } = await client.apiKeys.revoke(id, { signal });
   if (webhooks.length) {
     output.diagnostic(
       `${webhooks.length} webhook subscription${webhooks.length === 1 ? ' was' : 's were'} made ` +
         'through this key and keep sending: disable or delete any you no longer want.',
     );
   }
-  return output.result({ id, revoked: true, webhooks });
+  const n = publicUrls.length;
+  if (n) {
+    output.diagnostic(
+      `${n} public URL${n === 1 ? ' was' : 's were'} made or changed through this key and ` +
+        `${n === 1 ? 'stays as it is' : 'stay as they are'}: make private or delete any you no ` +
+        'longer want.',
+    );
+  }
+  return output.result({
+    id,
+    revoked: true,
+    webhooks,
+    public_urls: publicUrls.map((u) => ({
+      id: u.id,
+      computer_id: u.computerId,
+      url: u.url,
+      port: u.port,
+      access: u.access,
+    })),
+  });
 }
 
 /**

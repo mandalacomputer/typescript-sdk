@@ -430,7 +430,7 @@ export const COMMANDS: readonly Command[] = [
   {
     ...command(
       'computers guest-token',
-      'Show whether programs on a computer may fetch a guest token (a short-lived key for this computer alone), or turn that on or off; off revokes every token it holds',
+      'Show whether programs on a computer may fetch a guest token (a short-lived key for this computer alone), or turn that on or off; off revokes every token it holds; no effect on a macOS computer, whose programs cannot fetch one',
       ['computer', 'state?'],
     ),
     argumentChoices: { state: ['on', 'off'] },
@@ -802,9 +802,11 @@ export const COMMANDS: readonly Command[] = [
       }),
     ],
   ),
-  command('api-keys revoke', 'Revoke an API key by id; it is refused from its next request', [
-    'id',
-  ]),
+  command(
+    'api-keys revoke',
+    'Revoke an API key by id; it is refused from its next request, agent schedules that act as it are paused, guest tokens on the computers it could reach end, and SSH keys added through it are removed',
+    ['id'],
+  ),
   command(
     'operations list',
     'List lifecycle operations, newest first; pass next_cursor back as --cursor for the next page',

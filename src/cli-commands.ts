@@ -2194,7 +2194,9 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
         io.stdout.write(
           `${printable([
             `${c.name || c.id}: guest tokens ${setting.enabled ? 'on' : 'off'} (${setting.activeTokens} active${revoked})`,
-            `fetch from inside the computer: GET ${setting.tokenUrl} with the header Mandala-Metadata: true`,
+            c.os === 'macos'
+              ? 'no effect on a macOS computer: its programs cannot fetch a guest token. Use an API key limited to this computer instead'
+              : `fetch from inside the computer: GET ${setting.tokenUrl} with the header Mandala-Metadata: true`,
           ])}\n`,
         );
         return 0;

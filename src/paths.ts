@@ -74,7 +74,9 @@ export type AccountPolicyUpdateArgs = {
   disableSnapshotSchedules?: boolean;
   /**
    * Require two-factor authentication of everyone on the account (`true`), or
-   * stop requiring it (`false`). Turning it on needs it set up for yourself first.
+   * stop requiring it (`false`). Turning it on needs it set up for yourself
+   * first, and reissues every computer's desktop credentials if anyone on the
+   * account has none (see `account.updatePolicy`).
    */
   requireMfa?: boolean;
 };

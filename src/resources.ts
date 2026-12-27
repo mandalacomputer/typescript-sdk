@@ -2545,6 +2545,16 @@ export class Account {
    * computers has, the answer's `pending` counts the ones that have not. Read
    * {@link Account.policy} again to see it clear. Every switch that moved is
    * on the audit log as a `policy.changed` entry.
+   *
+   * Turning `requireMfa` on while anyone on the account has no two-factor
+   * authentication also reissues the desktop credentials (`vnc.token` and
+   * `vnc.viewToken`) of every computer on the account: saved desktop and
+   * terminal URLs and every `vnc.embedUrl` you have published stop working at
+   * once, and open desktops and terminals close as each computer is reissued.
+   * Read each computer again (`refresh()` or `computers.get(id)`) for fresh
+   * ones. The same happens later if somebody on the account turns their
+   * two-factor authentication off or has it removed. Nothing is reissued when
+   * everyone already has it.
    */
   async updatePolicy(
     args: P.AccountPolicyUpdateArgs,
@@ -2563,13 +2573,15 @@ export type AuditLogListOptions = P.AuditLogListArgs & CallOptions;
 export type AuditLogExportOptions = P.AuditLogExportArgs & CallOptions;
 
 /**
- * The account's audit log: sign-ins, members, API keys and OAuth apps,
- * secrets, workspaces, webhooks, public URLs, computer lifecycle, snapshots,
- * schedules, plan changes, account policy changes, an account closure being
- * requested, cancelled or started, artifacts and retained results the
- * platform removed early from a full store (`result.evicted`), and every
- * action Mandala staff take on the account, newest first, kept for
- * {@link AuditLogPage.retentionDays} days.
+ * The account's audit log: sign-ins, a member's password and two-factor
+ * changes, members, API keys and OAuth apps, SSH keys, desktop credentials
+ * reissued after a leak, secrets, workspaces, webhooks, public URLs, computer
+ * lifecycle, snapshots, schedules, plan changes, account policy changes, an
+ * account closure being requested, cancelled or started, artifacts and retained
+ * results the platform removed early from a full store (`result.evicted`), what
+ * else the platform did on its own, such as suspending or stopping a computer
+ * over its plan or out of credit, and the actions Mandala staff take on the
+ * account, newest first, kept for {@link AuditLogPage.retentionDays} days.
  *
  * An entry the platform wrote on its own names no person: its actor's `type`
  * is `system` and its `email` is `null`.
@@ -3206,6 +3218,10 @@ export class SshKeys {
 
   /**
    * Remove one key. Computers stop accepting it once they receive the new list.
+   * Guest tokens end at once on every computer the key could log in to (their
+   * next request is a 401), and no new one is issued there for ten minutes, so
+   * programs on those computers that use a guest token stop working for that
+   * long. See {@link Computer.guestTokenSetting}.
    * With an account-wide API key or connected app, which is what this client
    * uses, only a key whose {@link SshKey.reach} is `this_account` can be
    * removed. Any other key, `everywhere` (added from the dashboard, or through
@@ -3553,7 +3569,7 @@ export class ApiKeys {
    * this key's reach is a {@link NotFoundError}, the same as one that does not
    * exist.
    *
-   * It revokes that one key only. The plain keys it minted keep working after
+   * No other API key is revoked. The plain keys it minted keep working after
    * it is revoked: find them by {@link ApiKey.mintedByKeyId} and revoke them
    * too (the dashboard can revoke a key's children in one step).
    *
@@ -3561,6 +3577,24 @@ export class ApiKeys {
    * a key does not end the integrations it set up. The answer lists them in
    * `webhooks`, so you can decide what to do with each: disable or delete the
    * ones you no longer want. Empty from a platform that does not list them.
+   *
+   * Public URLs made through the key, or that it last made public or moved to
+   * another port, stay as they are for the same reason, and are listed in
+   * `publicUrls`: one that is `public` is still open to anyone with the link, so
+   * make private or delete the ones you no longer want. Empty from a platform
+   * that does not list them.
+   *
+   * Three things do stop, and the answer lists none of them:
+   *
+   * - Agent schedules that act as the key (it created them, or was the last to
+   *   change them) are paused, with `pausedReason` `'credential'`. Resume each
+   *   with `agentSchedules.resume()` from a client using another key, which it
+   *   then acts as. To rotate a key without pausing them, call
+   *   `agentSchedules.update()` on each with the new key before revoking the old
+   *   one. A schedule that was already paused keeps its own reason.
+   * - Guest tokens end at once on every computer the key could reach, and none
+   *   is issued there for ten minutes.
+   * - SSH keys added through the key are removed.
    */
   async revoke(keyId: string, opts: CallOptions = {}): Promise<ApiKeyRevoked> {
     const data = await this.#t.json('DELETE', P.apiKey(keyId), { signal: opts.signal });

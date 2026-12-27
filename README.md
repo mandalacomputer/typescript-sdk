@@ -1694,11 +1694,14 @@ page it came from is a 400: start again from the newest page.
 A subscription's own `lastError` is why its newest attempt failed: `at`,
 `status` (`null` for no answer), `error` and the `deliveryId` it was for.
 `createdBy` is who created it or last changed its `url` (an email, or `apikey:`
-and a key id), whose removal from the account, demotion to viewer, or leaked key
-disables it with `disabledReason` `creator_removed` or `key_revoked`. A
-dashboard session signed out as leaked disables the subscriptions it made,
-retargeted or turned back on with `session_revoked`. None of those comes back on
-its own: an owner or member enables it with `update({ enabled: true })`.
+and a key id). Their removal from the account, demotion to viewer, or leaked key
+disables it with `disabledReason` `creator_removed` or `key_revoked`, and so
+does that of whoever last turned it back on with `update({ enabled: true })`,
+whom no field names: a subscription can be disabled for either reason while
+`createdBy` is still active. A dashboard session signed out as leaked disables
+the subscriptions it made, retargeted or turned back on with `session_revoked`.
+None of those comes back on its own: an owner or member enables it with
+`update({ enabled: true })`.
 
 `lastError` is one line for a person — `timeout`, `dns`, `refused`, `reset`,
 `unreachable`, `tls`, `redirect`, `address refused`, `status 503` and so on —
@@ -3222,18 +3225,33 @@ the client asking politely:
 | `vnc.terminalUrl` | an interactive PTY in the guest, on the *controlling* credential. `''` on Windows; present but refused on a computer that has not been cold-booted since terminals shipped. |
 | `vnc.eventsUrl` | the event stream — what this computer *does*, pushed rather than polled for, on the *controlling* credential. `''` on Windows, on macOS, and for a viewer (because a window title is content). See [Events](#events); `events()` reads it for you. |
 
-Neither is your API key, which is every computer on the account, forever.
+**The number of desktops open at once is limited.** At most 16 desktop
+connections can be open to one computer, and at most 12 of them may be
+watch-only (`vnc.viewUrl`, or an open `vnc.embedUrl` viewer) or through a share
+link, so an embed with more viewers than that turns the rest away. Across all of
+one account's computers on the same server the limits are 48 and 40, and a busy
+server can allow fewer. They count against the account that owns the computer,
+whoever is connected. A connection past a limit is refused with a `409` on the
+websocket upgrade, with no `reason`: retrying does not help until an open
+connection closes. These limits do not apply to a macOS computer.
+
+Neither credential is your API key, which is every computer on the account,
+forever.
 Neither expires on a timer, but both are reissued. On one computer, a restart or
 a move to another workspace reissues both (a stop followed by a start does not).
 On every computer of the account, both are reissued when anyone is removed from
 the account, someone is lowered to viewer, the account or someone on it is
-suspended, or a credential is revoked as leaked. Losing seats reissues both when
-a member or owner loses a seat, and only `vnc.viewToken` when only viewers do.
-After a reissue the old credential is refused for new connections, and the
-computer's open desktop, terminal and event sockets are closed. So a published
-`embedUrl` can stop working when someone's access to the account changes, even
-though no computer restarted: read the computer again (`refresh()` or
-`computers.get(id)`) rather than cache the URL or the tokens.
+suspended, a credential is revoked as leaked, required two-factor authentication
+is turned on (`account.updatePolicy({ requireMfa: true })`) while anyone on the
+account has none, or someone on an account that requires it turns theirs off or
+has it removed. Losing seats reissues both when a member or owner loses a seat,
+and only `vnc.viewToken` when only viewers do. After a reissue the old
+credential is refused for new connections, and the computer's open desktop,
+terminal and event sockets are closed. So a published `embedUrl` can stop
+working when someone's access to the account changes or two-factor
+authentication becomes required, even though no computer restarted: read the
+computer again (`refresh()` or `computers.get(id)`) rather than cache the URL or
+the tokens.
 
 **`vnc.subprotocolAuth` says the credential can stay out of the URL.** Each
 socket's credential has a field of its own: `vnc.token` for `url`,
@@ -3490,6 +3508,12 @@ reaches only that computer, and acts with no more than the member role. Fetch a
 new one before it expires. A copy taken off the computer still works from
 anywhere until then, so treat it as a credential.
 
+Guest tokens do not work on a macOS computer: nothing answers the token address
+there and a connection to it times out. The setting still reads for one,
+`enabled: true` by default with the same `tokenUrl`, and can be changed, but it
+has no effect. Give a program on a Mac an API key limited to that computer
+(`computerIds`) instead.
+
 If a call with the token fails with `AuthenticationError` (`reason`
 `'revoked'`, error `invalid or expired guest token`), the token is no longer
 live. Fetch it again with both `Mandala-Metadata: true` and
@@ -3524,13 +3548,14 @@ A token ends:
 - when support access opens, or a control share of the computer is made;
 - when an API key or connected app that could reach the computer is revoked,
   or the key expires;
+- when an SSH key that could log in to the computer is removed;
 - when 16 newer tokens have been issued to the same computer.
 
 After several of these, no new token is issued there for ten minutes.
 
-Guest tokens are on by default. Anyone on the account can read the setting;
-only an owner can change it, and turning it off revokes every token the
-computer holds at once:
+Guest tokens are on by default (with no effect on a macOS computer). Anyone on
+the account can read the setting; only an owner can change it, and turning it off
+revokes every token the computer holds at once:
 
 ```ts
 const setting = await c.guestTokenSetting(); // { enabled, activeTokens, tokenUrl }
@@ -4088,20 +4113,31 @@ not a check of host capacity. Read again for a fresh observation; pass
 
 `client.account.auditLog` reads the account's audit log: who did what on the
 account, newest first, for as many days as `retentionDays` says (90). Sign-ins,
-members, API keys and OAuth apps, secrets, workspaces, webhooks, public URLs,
-computer lifecycle, snapshots, schedules, plan changes, account policy
+a member's password and two-factor changes (`password.*`, `two_factor.*`),
+members, API keys and OAuth apps, SSH keys, desktop credentials reissued after a
+leak (`desktop_credentials.rotated`), secrets, workspaces, webhooks, public
+URLs, computer lifecycle, snapshots, schedules, plan changes, account policy
 changes, an account closure being requested, cancelled or started
 (`account.closure_requested`, `account.closure_cancelled`,
-`account.closure_started`), artifacts and retained results the platform
-removed early from a full store (`result.evicted`), and every action Mandala
-staff take on the account. An entry for something a person did names them (id
-and email at the time), how they authenticated, their role and the address it
-came from. An entry the platform wrote on its own, such as `result.evicted` or
-`account.closure_started`, names no person: its `actor.type` is `system`,
-`actor.id` says which part of the platform it was, and `actor.email` is
-`null`. Every entry carries the result, and the target when there is one.
-Entries never hold content; what a computer was asked to do interactively is
-in its activity history.
+`account.closure_started`), artifacts and retained results the platform removed
+early from a full store (`result.evicted`), what else the platform did on its
+own, such as suspending or stopping a computer when the account is over its
+plan, out of credit or its trial has ended (`computer.stopped_over_plan`,
+`computer.suspended_out_of_credit`, `computer.stopped_trial_ended`), and the
+actions Mandala staff take on the account.
+
+An entry for something a person did names them (id and email at the time), how
+they authenticated and their role. `actor.ip` is the address it came from, when
+it was known, and only on the account they were working in: a change that is
+also written to their other accounts has a `null` `actor.ip` there (an older
+entry may have one), and `password.reset` never has one. An entry for something
+Mandala staff did from their console has a stable `op_…` label as `actor.id`,
+and its `actor.email` and `actor.ip` are `null`. An entry the platform wrote on
+its own, such as `result.evicted` or `account.closure_started`, names no person:
+its `actor.type` is `system`, `actor.id` says which part of the platform it was,
+and `actor.email` and `actor.ip` are `null`. Every entry carries the result, and
+the target when there is one. Entries never hold content; what a computer was
+asked to do interactively is in its activity history.
 
 Owners only, with an account-wide credential: a member, a viewer, or a key
 confined to a workspace or to computers is refused with
@@ -4229,7 +4265,7 @@ if (!policy.disableAgent) {
 |---|---|
 | `disableAgent` | The built-in agent is off in every mode, refused with `code` `AGENT_DISABLED_BY_POLICY` before anything is sent to a model provider. A run already going stops at its next model call. |
 | `disableSnapshotSchedules` | Setting a snapshot schedule is refused with `code` `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY`, and the schedules already set take no snapshots. They are kept, and resume when it is turned off. Manual snapshots still work. |
-| `requireMfa` | A member without two-factor authentication is refused on this account, by every credential acting with their role, with `code` `MFA_REQUIRED`, until they set it up. Turning it on needs it set up for yourself first. |
+| `requireMfa` | A member without two-factor authentication is refused on this account, by every credential acting with their role, with `code` `MFA_REQUIRED`, until they set it up. Their SSH keys are also refused on this account's computers until then. Turning it on needs it set up for yourself first. If anyone on the account has none when you turn it on, or somebody loses theirs later, the desktop credentials of every computer on the account are reissued: saved desktop and terminal URLs and published `embedUrl`s stop working, and open desktops close. Read each computer again (`refresh()`) for fresh ones. Nothing is reissued when everyone already has it. |
 
 Send only the switches you are changing. An unknown switch, a value that is not
 `true` or `false`, or an update that sets nothing is a `ValidationError` before
@@ -4265,13 +4301,34 @@ belongs to, on the account it acts on:
 const keys = await client.apiKeys.list(); // newest first; never a raw key
 const ci = await client.apiKeys.create({ name: 'ci' });
 await vault.put('mandala-ci', ci.key); // shown ONCE: store it now
-const { webhooks } = await client.apiKeys.revoke(ci.id);
+const { webhooks, publicUrls } = await client.apiKeys.revoke(ci.id);
 ```
 
 Webhook subscriptions made through a key keep sending after it is revoked, so
 that rotating a key does not end the integrations it set up. `revoke()` answers
 them in `webhooks` (`id`, `url`, `enabled`): disable or delete the ones you no
-longer want. It is empty from a platform that does not list them.
+longer want.
+
+Public URLs made through the key, or that it last made public or moved to
+another port, stay as they are too. `revoke()` answers them in `publicUrls`
+(`id`, `computerId`, `url`, `port`, `access`): make private or delete the ones
+you no longer want. Both lists are empty from a platform that does not list
+them.
+
+Three things do stop when a key is revoked, and the answer lists none of them.
+Agent schedules that act as the key (it created them, or was the last to change
+them) are paused with `pausedReason` `credential`; resume them with
+`client.agentSchedules.resume(id)` from a client using another key. Guest tokens
+end at once on every computer the key could reach, and none is issued there for
+ten minutes. SSH keys added through the key are removed. To rotate a key without
+pausing its schedules, first change each one with the new key, which must not
+expire or be limited to computers, and then revoke the old key:
+
+```ts
+// `next` is a client using the new key
+await next.agentSchedules.update(schedule.id, { prompt: schedule.prompt });
+await client.apiKeys.revoke(oldKeyId);
+```
 
 A key can be made to expire, and can be limited to some computers:
 
@@ -6330,11 +6387,18 @@ registration, even one somebody else made, and makes it `proven`. `client.sshKey
 removes only a key whose reach is `'this_account'`; any other key is a
 `NotFoundError`, as for an unknown id, and is removed from the dashboard. That
 is with an account-wide key: a key confined to a workspace gets a
-`PermissionDeniedError` from every `remove()` (and `add()`).
-`SshAccess` has `enabled`,
-`available`, `pending`, `keyCount`, `keysPushed` and `error`. `available` is `false` for a computer made from a template that
-predates SSH or that runs macOS, which does not support SSH, and `null` until the computer has been asked, which happens when
-it next starts. Registering a key that is already registered is a
+`PermissionDeniedError` from every `remove()` (and `add()`). Removing a key also
+ends the [guest tokens](#guest-tokens) of every computer it could log in to, and
+none is issued there for ten minutes.
+
+`SshAccess` has `enabled`, `available`, `pending`, `keyCount`, `keysPushed` and
+`error`. `available` is `false` for a computer made from a template that
+predates SSH or that runs macOS, which does not support SSH, and `null` until
+the computer has been asked, which happens when it next starts. `keyCount` is
+how many keys the account has for the computer and `keysPushed` how many of them
+it was given; only those can log in. `keysPushed` is lower when a key's owner
+has not set up two-factor authentication the account requires, or when there are
+more than 200 keys. Registering a key that is already registered is a
 `ConflictError`, unless it was registered without a signature and this add
 carries a valid one.
 

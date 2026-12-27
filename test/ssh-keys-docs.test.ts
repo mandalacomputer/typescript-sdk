@@ -51,3 +51,29 @@ describe('class documentation', () => {
     expect(publicUrls).not.toMatch(/SSH/);
   });
 });
+
+/** The docblock directly above the first `declaration` in `file`, on one line. */
+function docAbove(file: string, declaration: string): string {
+  const text = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+  const at = text.indexOf(declaration);
+  expect(at).toBeGreaterThan(0);
+  return text.slice(text.lastIndexOf('/**', at), at).replace(/\s*\*\s*/g, ' ');
+}
+
+describe('what removing or holding back an SSH key does', () => {
+  it('says that removing a key ends guest tokens', () => {
+    expect(docAbove('resources.ts', '  async remove(keyId: string')).toMatch(
+      /Guest tokens end at once on every computer the key could log in to/,
+    );
+    expect(docAbove('computer.ts', '  async guestTokenSetting(')).toMatch(
+      /when an SSH key that could log in to the computer is removed/,
+    );
+  });
+
+  it('counts keys held back by required two-factor authentication, and says only pushed keys log in', () => {
+    expect(docAbove('models.ts', '  keyCount: number;')).not.toMatch(/keys may log in/);
+    const pushed = docAbove('models.ts', '  keysPushed: number;');
+    expect(pushed).toMatch(/only these can log in/);
+    expect(pushed).toMatch(/who has not set it up are counted in `keyCount` but left out here/);
+  });
+});
