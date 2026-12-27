@@ -440,7 +440,8 @@ export type ClickOptions = InputOptions & {
    * and `middleClick` only (`doubleClick` and `tripleClick` are two and three
    * by name, and refuse one). The presses are paced as a double-click's are, so
    * the guest sees one multi-click; what an application does past three is up
-   * to it.
+   * to it. A macOS computer ignores it and clicks once, without an error: use
+   * `doubleClick` or `tripleClick` there.
    */
   count?: number;
 };
@@ -915,6 +916,17 @@ const INPUT_BATCH_SCREENSHOT_EXTRA_MS = 20_000;
  * same 15 seconds of slack {@link UNICODE_TYPE_TIMEOUT_MS} has.
  */
 const INPUT_BATCH_TIMEOUT_MS = 93_000 + 15_000;
+
+/**
+ * The shortest deadline a power call may have, for the two that are held open
+ * past the client's default. A stop waits for the guest to shut down. A suspend
+ * answers only once the computer's memory is on disk, for which the platform
+ * allows about 31 minutes; the rest is slack for its answer. The Python
+ * client's `STOP_TIMEOUT` and `SUSPEND_TIMEOUT` are the same numbers.
+ */
+const POWER_TIMEOUT_MS: Readonly<
+  Partial<Record<'start' | 'stop' | 'suspend' | 'restart', number>>
+> = { stop: 95_000, suspend: 1_880_000 };
 
 /**
  * Whether a refusal's body is a batch's own result rather than an ordinary
@@ -1866,10 +1878,14 @@ export class Computer {
    * "unsupported"` (a computer holding secrets whose session they never
    * reached, or a host that cannot read the computer's process) clears only
    * with a stop and a start, or a host repair by support. It is also the answer
-   * for a macOS computer with secrets bound, which cannot be suspended at all:
-   * {@link stop} it instead. A 409 with no `reason` is unclassified: the guest
-   * did not say whether its secrets reached the boot it is running, and waiting
-   * does not settle it.
+   * for a macOS computer with secrets bound: {@link stop} it instead, which
+   * ends its session, or remove every binding ({@link setSecrets} with `[]`)
+   * and {@link restart} it before suspending. Removing the bindings is not
+   * enough by itself: a Mac whose binding was removed or renamed while it ran
+   * is refused the same way until it has been restarted, or stopped and
+   * started. A 409 with no `reason` is unclassified: the guest did not say
+   * whether its secrets reached the boot it is running, and waiting does not
+   * settle it.
    *
    * An {@link UnavailableError} (503) can also mean the host does not have the
    * disk space to save this computer's memory while keeping its own reserve
@@ -1877,19 +1893,26 @@ export class Computer {
    *
    * On a macOS computer that refusal is a 507 instead, an {@link APIError} whose
    * `code` is `insufficient_storage`. Nothing was paused or saved and the
-   * computer keeps running, although the body carries no `suspend_outcome` and
-   * {@link suspendNotStarted} answers false. Its idempotency key is spent: try
-   * again later under a new key (a call without `idempotencyKey` sends one),
-   * because the same key answers `409 idempotency_outcome_unknown`. Or
-   * {@link stop} the computer, which ends its session.
+   * computer keeps running: try again later, or {@link stop} the computer,
+   * which ends its session.
    *
    * {@link suspendNotStarted} tells a refusal made before saving began (a 400,
-   * 409 or 503 whose body carries `suspend_outcome: "not_started"`): nothing
-   * was paused or saved, the computer keeps running, and the same call may be
-   * sent again later, under the same idempotency key. Any other refusal WITHOUT
-   * it, except that 507, may already have saved the session, whatever its
-   * status: {@link refresh} before any other lifecycle call, because
-   * {@link stop} discards a saved session.
+   * 409, 503 or 507 whose body carries `suspend_outcome: "not_started"`):
+   * nothing was paused or saved by this call, and it may be sent again later.
+   * Use a new idempotency key after a 503 or 507 from a macOS computer, whose
+   * key is spent and answers `409 idempotency_outcome_unknown` (a call without
+   * `idempotencyKey` sends a fresh one); after any other such refusal the same
+   * key may be sent again. Any refusal WITHOUT the field may already have saved
+   * the session, whatever its status: {@link refresh} before any other
+   * lifecycle call, because {@link stop} discards a saved session.
+   *
+   * This call answers once the memory is on disk: usually seconds, but minutes
+   * for a computer with a lot of memory, a busy disk or a macOS computer. It is
+   * given at least 1,880 seconds, whatever a shorter client `timeoutMs` says;
+   * your runtime can give up first (Node's built-in fetch waits 300 seconds for
+   * response headers). Giving up does not cancel the suspend: after a
+   * {@link ConnectionInterruptedError} it may still be saving or may have
+   * finished, so {@link refresh} before {@link stop} or {@link restart}.
    */
   async suspend(opts: CallOptions & IdempotencyOptions = {}): Promise<this> {
     return this.#power('suspend', opts);
@@ -1958,7 +1981,7 @@ export class Computer {
       query,
       headers: idempotencyHeaders(opts.idempotencyKey),
       signal: opts.signal,
-      minTimeoutMs: action === 'stop' ? 95_000 : undefined,
+      minTimeoutMs: POWER_TIMEOUT_MS[action],
     });
     this.#operationId = operationIdOf(answer);
     const data = P.computerPayload(answer);
@@ -4077,6 +4100,10 @@ export class Computer {
    * It is a stored picture, not a screen to drive — its pixels are not screen
    * coordinates. Asking a suspended computer for a fresh capture is refused
    * with a 409 telling you to start it first, and a width does not change that.
+   * A suspended macOS computer is the exception: it has no saved picture, so
+   * every screenshot of it, a plain one included, is a {@link ConflictError}
+   * whose `reason` is `unavailable`. The screenshot does not resume it; call
+   * {@link start} first.
    *
    * A screenshot is not *use* as far as the platform's idle sweep is concerned,
    * and does not resume a suspended computer. A loop that only polls the screen
@@ -4085,13 +4112,13 @@ export class Computer {
    * {@link type}, {@link exec} — both counts as use and resumes it.
    *
    * **Shaping the picture.** On a macOS computer none of this shaping
-   * applies. A Mac answers every screenshot with a PNG of the whole screen at
-   * its own size. `width`, `scale`, `region`, `format` and `quality` are
-   * ignored rather than refused, and `capture` is not checked, so a Mac never refuses with `stale_capture`.
-   * Because the picture is never cropped or scaled, its pixels are screen
-   * coordinates. Do not divide by a requested scale or add a requested region
-   * offset. Check `computer.os === 'macos'`, or read
-   * {@link screenshotWithInfo}'s `contentType` and the image's real size,
+   * applies. A running Mac answers every screenshot with a PNG of the whole
+   * screen at its own size. `width`, `scale`, `region`, `format` and `quality`
+   * are ignored rather than refused, and `capture` is not checked, so a Mac
+   * never refuses with `stale_capture`. Because the picture is never cropped or
+   * scaled, its pixels are screen coordinates. Do not divide by a requested
+   * scale or add a requested region offset. Check `computer.os === 'macos'`, or
+   * read {@link screenshotWithInfo}'s `contentType` and the image's real size,
    * before applying any crop or scale arithmetic.
    *
    * Everywhere else, `region`, `scale`, `format` and `quality` are a
@@ -4119,11 +4146,12 @@ export class Computer {
    * {@link ValidationError}; a region past the screen's edge is the platform's
    * to refuse, with a 400 naming the screen size.
    *
-   * A suspended computer has only its saved picture, a JPEG, and cannot shape
-   * it: a crop, a scale, `format: 'png'` or a quality is refused with a
-   * {@link ConflictError} whose `reason` is `unavailable` — not transient;
-   * start the computer for a screen that can be shaped. `width` and
-   * `format: 'jpeg'` alone are still answered with the saved picture.
+   * A suspended computer other than a Mac has only its saved picture, a JPEG,
+   * and cannot shape it: a crop, a scale, `format: 'png'` or a quality is
+   * refused with a {@link ConflictError} whose `reason` is `unavailable` — not
+   * transient; start the computer for a screen that can be shaped. `width` and
+   * `format: 'jpeg'` alone are still answered with the saved picture. A
+   * suspended Mac refuses those too.
    *
    * The bytes alone do not say which of the two they are. Call
    * {@link screenshotWithInfo} to learn whether a frame is a suspended
@@ -4170,7 +4198,9 @@ export class Computer {
    *
    * On a macOS computer `capture` and `captureSize` are always absent and
    * `contentType` is always `image/png`: a Mac ignores every shaping argument
-   * and answers with the whole screen.
+   * and answers with the whole screen. `suspended` is never true there: a
+   * suspended Mac has no saved frame and refuses with a {@link ConflictError}
+   * whose `reason` is `unavailable`, so start it first.
    *
    * ```ts
    * const shot = await c.screenshotWithInfo();
@@ -4563,13 +4593,14 @@ export class Computer {
    * `modifiers` are held down for the click, e.g.
    * `click(100, 200, ['shift'])` to extend a selection.
    *
-   * `{ count: 4 }` presses the button four times (1 to 10). `{ context: true }`
-   * resolves to the desktop's windows as they stand just after the click — see
-   * {@link InputContext} — which saves listing them separately; without it the
-   * click resolves to `undefined`. The overloads keep the plain call typed
-   * `Promise<void>` as it always was; only `{ context: true }` is typed
-   * `Promise<InputContext>`, and a `context` known only at run time gets the
-   * union.
+   * `{ count: 4 }` presses the button four times (1 to 10); a macOS computer
+   * ignores `count` and clicks once, so use {@link doubleClick} or
+   * {@link tripleClick} there. `{ context: true }` resolves to the desktop's
+   * windows as they stand just after the click — see {@link InputContext} —
+   * which saves listing them separately; without it the click resolves to
+   * `undefined`. The overloads keep the plain call typed `Promise<void>` as it
+   * always was; only `{ context: true }` is typed `Promise<InputContext>`, and
+   * a `context` known only at run time gets the union.
    */
   click(
     x?: number,
@@ -4857,7 +4888,8 @@ export class Computer {
    * DISPATCH, not that the application accepted the text: check the target.
    * A failure part-way can leave partial text, so inspect before retrying —
    * this SDK never replays it. For fast insertion of long text use
-   * {@link paste}.
+   * {@link paste}, except on a macOS computer, which refuses it: split ASCII
+   * text over several calls there.
    *
    * Text that is not all ASCII is sent with a request deadline of at least 110
    * seconds, whatever the client's default: the platform gives the guest helper
@@ -4895,10 +4927,12 @@ export class Computer {
    * application inserted the text: check the target, and wait for it to consume
    * the paste before changing the clipboard again. Needs what
    * {@link setClipboard} needs: on Linux, the desktop's clipboard tool in the
-   * image; on Windows, a signed-in desktop session. An interrupted paste can
-   * have side effects — inspect before retrying, and do not fall back to
-   * typing automatically.
-   * Takes `context` as {@link click} does.
+   * image; on Windows, a signed-in desktop session. A macOS computer always
+   * refuses it, with a 422 whose {@link APIError.reason} is
+   * `unsupported_on_macos`, and nothing is sent: use {@link type} there, which
+   * takes ASCII only and at most 400 characters a call. An interrupted paste
+   * can have side effects — inspect before retrying, and do not fall back to
+   * typing automatically. Takes `context` as {@link click} does.
    */
   paste(text: string, opts?: PasteOptions & { context?: false }): Promise<void>;
   paste(text: string, opts: PasteOptions & { context: true }): Promise<InputContext>;
@@ -4952,10 +4986,18 @@ export class Computer {
    * ASCII refuses the whole batch there.
    *
    * Coordinates are numbers, as OpenAI sends them, and only checked to be
-   * finite here. The platform drops a fraction toward zero — `x: 100.7` clicks
-   * at 100 — where the single-action methods ({@link click} and the rest)
-   * refuse a non-integer with a {@link ValidationError}. Round them yourself if
-   * you want nearest-pixel.
+   * finite here. On a Linux or Windows computer the platform drops a fraction
+   * toward zero — `x: 100.7` clicks at 100 — and moves a point outside the
+   * screen to its edge, where the single-action methods ({@link click} and the
+   * rest) refuse a non-integer with a {@link ValidationError}. Round them
+   * yourself if you want nearest-pixel.
+   *
+   * On a macOS computer, round and bound them first. A fraction in `x`, `y`,
+   * `scroll_x` or `scroll_y` refuses the whole batch there with a 400 before
+   * anything runs (only the points of a `drag` path have it dropped). A point
+   * outside the screen is not moved to the edge: it stops the batch with an
+   * {@link InputBatchError} when that action runs, after the actions before it
+   * ran.
    *
    * A batch may also hold checks, which are not OpenAI's:
    * `{ type: 'wait_for', until: 'screen_stable' }` waits up to `timeout_ms`
@@ -5122,6 +5164,12 @@ export class Computer {
    * For the keys that mean something while held rather than when tapped — an
    * arrow key that repeats, a modifier that changes what a UI shows. Takes
    * `context` as {@link click} does, read after the chord is released.
+   *
+   * `seconds` must be above 0 and at most 30, or at most 10 on a macOS
+   * computer. More than 30 throws a {@link ValidationError} before anything is
+   * sent; between 10 and 30 on a macOS computer is refused by the platform with
+   * a 400, and no key is pressed. Call it again for longer: the keys are
+   * released between calls.
    */
   holdKey(
     keys: readonly string[],
@@ -7250,7 +7298,10 @@ export class Computer {
    * programs already running keep what they read, and a renamed one arrives
    * under its new name at the next start. A 503 there can mean the deletion
    * could not be confirmed and the bindings are unchanged: send the same call
-   * again, or stop the computer.
+   * again, or stop the computer. {@link suspend} is refused (reason
+   * `unsupported`) while any secret is bound, and after a binding is removed or
+   * renamed on a running Mac until it has been restarted, or stopped and
+   * started.
    */
   async setSecrets(
     secrets: P.SecretBindingArgs[],

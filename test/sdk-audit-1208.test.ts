@@ -5,12 +5,13 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { errorForStatus, markRedirected } from '../src/errors.js';
 import {
   APIError,
   Client,
   ConflictError,
+  ConnectionInterruptedError,
   type CreditLotKind,
   isTransient,
   suspendNotStarted,
@@ -147,12 +148,13 @@ describe('suspendNotStarted', () => {
   const refusal = (status: number, extra: object = {}) =>
     errorForStatus(status, 'x', { error: 'x', ...extra }, { method: 'POST' });
 
-  it.each([400, 409, 503])('recognises a %i refused before saving began', (status) => {
+  it.each([400, 409, 503, 507])('recognises a %i refused before saving began', (status) => {
     expect(suspendNotStarted(refusal(status, { suspend_outcome: 'not_started' }))).toBe(true);
   });
 
   it('declines a refusal without the field, another value, another status, or a redirect', () => {
     expect(suspendNotStarted(refusal(503))).toBe(false);
+    expect(suspendNotStarted(refusal(507, { code: 'insufficient_storage' }))).toBe(false);
     expect(suspendNotStarted(refusal(409, { reason: 'contention' }))).toBe(false);
     expect(suspendNotStarted(refusal(503, { suspend_outcome: 'started' }))).toBe(false);
     expect(suspendNotStarted(refusal(500, { suspend_outcome: 'not_started' }))).toBe(false);
@@ -184,10 +186,14 @@ describe('suspendNotStarted', () => {
     expect(isTransient(err)).toBe(false);
   });
 
-  it('declines the 507 a macOS computer short of disk answers, which carries its code', async () => {
+  it('recognises the 507 a macOS computer short of disk answers', async () => {
     const { client: c } = client((call) =>
       call.method === 'POST' && call.path.endsWith('/suspend')
-        ? answer(507, { error: 'too little free disk', code: 'insufficient_storage' })
+        ? answer(507, {
+            error: 'too little free disk',
+            code: 'insufficient_storage',
+            suspend_outcome: 'not_started',
+          })
         : anyRoute(call),
     );
     const computer = await c.computers.get('vm-1');
@@ -195,7 +201,15 @@ describe('suspendNotStarted', () => {
     expect(err).toBeInstanceOf(APIError);
     expect((err as APIError).status).toBe(507);
     expect((err as APIError).code).toBe('insufficient_storage');
-    expect(suspendNotStarted(err)).toBe(false);
+    expect(suspendNotStarted(err)).toBe(true);
+    expect(isTransient(err)).toBe(false);
+  });
+
+  it('recognises the 503 suspend_failed a macOS computer answers', () => {
+    const body = { code: 'suspend_failed', suspend_outcome: 'not_started' };
+    expect(suspendNotStarted(refusal(503, body))).toBe(true);
+    // Without the field the session may have been saved.
+    expect(suspendNotStarted(refusal(503, { code: 'suspend_failed' }))).toBe(false);
   });
 
   it('documents which 409s clear, the disk-space 503, and reading the computer first', () => {
@@ -210,11 +224,69 @@ describe('suspendNotStarted', () => {
       'suspendNotStarted',
       'discards a saved session',
       'insufficient_storage',
+      'idempotency_outcome_unknown',
+      'until it has been restarted',
+      '1,880 seconds',
     ]) {
       expect(docblock).toContain(needle);
     }
     // ConflictError is still what a 409 arrives as.
     expect(refusal(409)).toBeInstanceOf(ConflictError);
+  });
+});
+
+describe('suspend: the deadline', () => {
+  /** Answers a power call after `ms`, or rejects when its request is aborted. */
+  const slow =
+    (ms: number): typeof fetch =>
+    (_input, init) => {
+      if ((init?.method ?? 'GET') !== 'POST') return Promise.resolve(answer(200, { id: 'vm-1' }));
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => resolve(answer(200, { id: 'vm-1', status: 'suspended' })),
+          ms,
+        );
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(init.signal?.reason);
+        });
+      });
+    };
+
+  it('waits past the client timeout for the save, where a restart does not', async () => {
+    const c = new Client({ apiKey: 'com_test', baseUrl: BASE, timeoutMs: 40, fetch: slow(200) });
+    const computer = await c.computers.get('vm-1');
+    await computer.suspend();
+    expect(computer.status).toBe('suspended');
+    await expect(computer.restart()).rejects.toBeInstanceOf(ConnectionInterruptedError);
+  });
+
+  it('is 1,880 seconds unless the client allows longer, and a stop keeps its own', async () => {
+    const real = AbortSignal.timeout;
+    const seen: number[] = [];
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      seen.push(ms);
+      return real.call(AbortSignal, ms);
+    });
+    const deadline = async (call: () => Promise<unknown>) => {
+      seen.length = 0;
+      await call();
+      return seen[0];
+    };
+    const over = (timeoutMs?: number) =>
+      new Client({ apiKey: 'com_test', baseUrl: BASE, timeoutMs, fetch: slow(0) });
+    try {
+      const computer = await over().computers.get('vm-1');
+      expect(await deadline(() => computer.suspend())).toBe(1_880_000);
+      expect(await deadline(() => computer.stop())).toBe(95_000);
+      expect(await deadline(() => computer.start())).toBe(60_000);
+      const longer = await over(3_600_000).computers.get('vm-1');
+      expect(await deadline(() => longer.suspend())).toBe(3_600_000);
+      const none = await over(0).computers.get('vm-1');
+      expect(await deadline(() => none.suspend())).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

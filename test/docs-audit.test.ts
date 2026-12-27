@@ -196,7 +196,7 @@ describe('snapshots and holdings', () => {
 
 describe('input the docs define', () => {
   it('returns the mechanism a type used, and keeps a word it does not know', async () => {
-    for (const mechanism of ['physical', 'unicode', 'mixed', 'future-word']) {
+    for (const mechanism of ['physical', 'unicode', 'mixed', 'vnc', 'future-word']) {
       const { client: c } = client((call) =>
         call.path.endsWith('/input') ? json({ ok: true, mechanism }) : json(COMPUTER),
       );
@@ -207,6 +207,28 @@ describe('input the docs define', () => {
       call.path.endsWith('/input') ? json({ ok: true }) : json(COMPUTER),
     );
     expect((await (await old.computers.get('vm-1')).type('hi')).mechanism).toBeUndefined();
+  });
+
+  it('reads the mechanism and the wait a macOS computer answers on a batch', async () => {
+    const { client: c } = client((call) =>
+      call.path.endsWith('/input')
+        ? json({
+            ok: true,
+            completed: 2,
+            results: [
+              { ok: true, mechanism: 'vnc', x: 1, y: 2 },
+              { ok: true, mechanism: 'vnc', waited_ms: 1000 },
+            ],
+          })
+        : json(COMPUTER),
+    );
+    const vm = await c.computers.get('vm-1');
+    const { results } = await vm.inputBatch([
+      { type: 'click', button: 'left', x: 1, y: 2 },
+      { type: 'wait' },
+    ]);
+    expect(results.map((r) => r.mechanism)).toEqual(['vnc', 'vnc']);
+    expect(results.map((r) => r.waitedMs)).toEqual([undefined, 1000]);
   });
 
   it('refuses a type the platform would refuse, before anything is typed', async () => {

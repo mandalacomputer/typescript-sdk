@@ -9,6 +9,47 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- `suspendNotStarted(err)` answers true for the 507
+  (`code: "insufficient_storage"`) a macOS computer short of disk gives, which
+  now carries `suspend_outcome: "not_started"`. The docs also say when a refused
+  suspend needs a new idempotency key: after a 503 or 507 from a macOS computer.
+- `suspend()` waits at least 1,880 seconds for its answer. The platform answers
+  only once the computer's memory is saved, which can take minutes; the default
+  60 seconds could throw a `ConnectionInterruptedError` for a suspend that then
+  succeeded. A longer or disabled client timeout is kept.
+- The documentation of `suspend()` and `setSecrets()` says that a macOS computer
+  whose secret binding was removed or renamed while it ran cannot be suspended
+  until it has been restarted, or stopped and started.
+- The documentation of `screenshot()`, `screenshotWithInfo()` and
+  `mandala computers screenshot` says that a suspended macOS computer has no
+  saved picture and refuses every screenshot with a `ConflictError`
+  (`reason: "unavailable"`) until it is started.
+- The documentation of `count` on `click()`, `rightClick()` and `middleClick()`
+  says that a macOS computer ignores it and clicks once; use `doubleClick()` or
+  `tripleClick()` there.
+- The docs of `paste()` and `type()` and the README say that a macOS computer
+  refuses `paste()` with `unsupported_on_macos`.
+- The documentation and range error of `holdKey()` say that a macOS computer
+  holds a key for at most 10 seconds per call; other computers allow 30.
+- `inputBatch()` on a macOS computer: a fractional coordinate or scroll distance
+  refuses the whole batch (except in a `drag` path), and a point outside the
+  screen stops the batch part-way instead of being moved to the edge. The
+  documentation said a fraction is always dropped.
+- The types and documentation of `type()` and `inputBatch()` results name `vnc`,
+  the `mechanism` a macOS computer answers on every completed action, and say
+  that a `wait` in a batch carries `waitedMs` there. Decoding is unchanged.
+- The README and `UnavailableError` describe the 503 with `code: "host_full"`: a
+  macOS create or clone refused because the account's Mac is full. Nothing was
+  created, and it clears only by deleting a macOS computer or, for a create,
+  asking for less memory.
+- The `ConflictError` documentation and the README name every 409 without a
+  `reason` that can end without a change by the caller: `TRIAL_CREATE_PENDING`,
+  `store_not_encrypted` on a create or clone, and a macOS create refused because
+  the account's Mac is out of service. The documentation said that only the
+  first one clears. `isTransient` is unchanged.
+
 ## [0.37.0] - 2026-12-23
 
 ### Changed
