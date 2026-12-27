@@ -4670,14 +4670,15 @@ export function toSecretList(d: unknown, method: string, path: string): SecretLi
 /**
  * What a `type` answered: how the text was typed.
  *
- * `physical` for plain ASCII typed as US-layout key events, `unicode` for text
- * with no ASCII typed by GTK Unicode composition, `mixed` for both, in request
- * order. Read as an open set — a word this version does not know is kept as
- * sent. It confirms DISPATCH, not that the application accepted the text:
- * verify the result. `undefined` when the platform did not say (an older one).
+ * On a Linux or Windows computer: `physical` for plain ASCII typed as US-layout
+ * key events, `unicode` for text with no ASCII typed by GTK Unicode composition,
+ * `mixed` for both, in request order. On a macOS computer it is always `vnc`.
+ * Read as an open set — a word this version does not know is kept as sent. It
+ * confirms DISPATCH, not that the application accepted the text: verify the
+ * result. `undefined` when the platform did not say (an older one).
  */
 export type TypeResult = {
-  mechanism: 'physical' | 'unicode' | 'mixed' | (string & {}) | undefined;
+  mechanism: 'physical' | 'unicode' | 'mixed' | 'vnc' | (string & {}) | undefined;
   /**
    * The desktop just after the typing, for a call made with
    * `{ context: true }`. Absent otherwise.
@@ -4846,11 +4847,16 @@ export function toInputContext(d: unknown, what: string): InputContext {
 /** What one completed action of a batch answered. */
 export type InputBatchActionResult = {
   ok: boolean;
-  /** On a completed `type`: how it was typed, as {@link TypeResult.mechanism}. */
-  mechanism?: 'physical' | 'unicode' | 'mixed' | (string & {});
+  /**
+   * On a completed `type`: how it was typed, as {@link TypeResult.mechanism}. On
+   * a macOS computer every completed action carries it, always `vnc`, so its
+   * presence does not mark a `type` there.
+   */
+  mechanism?: 'physical' | 'unicode' | 'mixed' | 'vnc' | (string & {});
   /**
    * On a passed `wait_for` check: how long it waited, in milliseconds. A failed
-   * check is not in `results`, so its wait is not reported.
+   * check is not in `results`, so its wait is not reported. On a macOS computer,
+   * which has no `wait_for`, a completed `wait` carries it instead.
    */
   waitedMs?: number;
   raw: Record<string, unknown>;

@@ -199,12 +199,12 @@ refused with `MACOS_PLAN_REQUIRED` or `MACOS_LICENCE_REQUIRED` (see
 [Errors](#errors)). On macOS these are refused with `unsupported_on_macos`,
 which never clears: `execBackground()` and `exec` with `desktop: true`,
 `update()` (rename and resize included), file transfer, windows, the clipboard,
-snapshot schedules, browser connections, the credential gateway, artifacts, SSH
-and public URLs. No plan includes Windows: a Windows computer exists only
-where Windows has been granted to your account (`capabilities.windows`),
-currently through a licensed Windows template assigned to it, and such a
-computer cannot be cloned, resized or moved. Where this README describes
-Windows behaviour, it applies to those computers.
+`paste()`, snapshot schedules, browser connections, the credential gateway,
+artifacts, SSH and public URLs. No plan includes Windows: a Windows computer
+exists only where Windows has been granted to your account
+(`capabilities.windows`), currently through a licensed Windows template assigned
+to it, and such a computer cannot be cloned, resized or moved. Where this README
+describes Windows behaviour, it applies to those computers.
 
 ### Sizes
 
@@ -522,11 +522,11 @@ await c.mouseDown(100, 200);
 await c.mouseUp(400, 300);
 await c.scroll(640, 400, { direction: 'down', amount: 3 });
 await c.scroll(640, 400, { direction: 'right', modifiers: ['shift'] });
-const { mechanism } = await c.type('hello');  // 'physical' | 'unicode' | 'mixed'
+const { mechanism } = await c.type('hello');  // 'physical' | 'unicode' | 'mixed'; 'vnc' on a macOS computer
 await c.paste('Café — 東京 😀');               // clipboard + Ctrl+V; { shortcut: 'ctrl+shift+v' } for terminals
 await c.key('ctrl', 'c');                     // X11 keysyms work too: Page_Down, BackSpace
 await c.key(['ctrl', 'c'], { signal });       // the same chord, cancellable
-await c.holdKey(['shift'], 1.5);
+await c.holdKey(['shift'], 1.5);               // at most 30 seconds, 10 on a macOS computer
 await c.wait(2);
 const at = await c.cursorPosition();          // undefined if nothing has placed it
 ```
@@ -547,11 +547,15 @@ helper using GTK Unicode composition, which works in supported Chromium GTK3 and
 Xfce Terminal setups on Linux X11 and is **refused**, not typed partially,
 elsewhere (Firefox, GTK4, Windows, Wayland, macOS). Unsupported text is refused before
 a key is pressed; bare CR and other control characters are refused too. The
-answer's `mechanism` says how it was typed. It confirms dispatch, not that the
-application accepted the text, so check the result — and a failure part-way can
-leave partial text, so look before retrying. For long text, `paste` writes the
-clipboard (up to 8192 bytes) and presses the shortcut; it replaces the clipboard
-and leaves it replaced, and a success likewise means delivered, not inserted.
+answer's `mechanism` says how it was typed (always `vnc` on a macOS computer,
+where every action in a batch result carries it). It confirms dispatch, not that
+the application accepted the text, so check the result — and a failure part-way
+can leave partial text, so look before retrying. For long text, `paste` writes
+the clipboard (up to 8192 bytes) and presses the shortcut; it replaces the
+clipboard and leaves it replaced, and a success likewise means delivered, not
+inserted. A macOS computer refuses `paste` (422,
+`reason: "unsupported_on_macos"`): there, split long text over several `type`
+calls, ASCII only.
 
 Every one of these but `cursorPosition` takes `{ context: true }` (on `key`, in
 the array form) and then answers the desktop as it stands just after the
@@ -657,10 +661,17 @@ A check that is not met is an `InputBatchError` with status 400, and
 actions before it ran, so take a fresh screenshot and decide. To wait on something
 inside the computer, poll `exec` between batches. Checks are for batches only.
 
-Coordinates in a batch are numbers, as OpenAI sends them. The platform drops a
-fraction toward zero (`x: 100.7` clicks at 100), while the single-action
-methods such as `click` refuse a non-integer with a `ValidationError`. Round
-them yourself if you want nearest-pixel.
+Coordinates in a batch are numbers, as OpenAI sends them. On a Linux or Windows
+computer the platform drops a fraction toward zero (`x: 100.7` clicks at 100) and
+moves a point outside the screen to its edge, while the single-action methods
+such as `click` refuse a non-integer with a `ValidationError`. Round them
+yourself if you want nearest-pixel.
+
+On a macOS computer, round and bound them first. A fraction in `x`, `y`,
+`scroll_x` or `scroll_y` refuses the whole batch with a 400 before anything runs
+(only the points of a `drag` path have it dropped), and a point outside the
+screen stops the batch with an `InputBatchError` when that action runs, after the
+actions before it ran.
 
 A batch the platform **refuses before any action runs** (a computer that is
 not running, the input lane busy) throws the ordinary error for its status, and
@@ -681,14 +692,14 @@ const now = await c.screenshot(undefined, { fresh: true });
 const liveThumb = await c.screenshot(320, { fresh: true });   // both, and honoured
 ```
 
-**On a macOS computer none of the shaping below applies.** A Mac answers every
-screenshot with a PNG of the whole screen at its own size: `width`, `scale`,
-`region`, `format` and `quality` are ignored rather than refused, and `capture`
-is not checked, so a Mac never refuses with `stale_capture`. Because the picture
-is never cropped or scaled, its pixels are screen coordinates: do not divide by
-a requested scale or add a requested region offset. Check `c.os === 'macos'`, or
-read `screenshotWithInfo(...).contentType` and the image's real size, before
-applying any crop or scale arithmetic.
+**On a macOS computer none of the shaping below applies.** A running Mac answers
+every screenshot with a PNG of the whole screen at its own size: `width`,
+`scale`, `region`, `format` and `quality` are ignored rather than refused, and
+`capture` is not checked, so a Mac never refuses with `stale_capture`. Because
+the picture is never cropped or scaled, its pixels are screen coordinates: do
+not divide by a requested scale or add a requested region offset. Check
+`c.os === 'macos'`, or read `screenshotWithInfo(...).contentType` and the
+image's real size, before applying any crop or scale arithmetic.
 
 **Pass `fresh` whenever the image is feeding a decision.** A bare screenshot may
 be served from a cache up to 1.5 seconds old — which is what makes ten watchers
@@ -708,7 +719,10 @@ up to 640 pixels wide whatever the width asked for, and even with none. It is a
 stored picture rather than a screen to drive, so its pixels are **not** screen
 coordinates. Asking a suspended computer for a fresh capture is refused — **409**, telling you to start it first — with or
 without a width, so a poller that suspends its own machine should drop `fresh`
-rather than treat the 409 as the computer having vanished.
+rather than treat the 409 as the computer having vanished. A suspended macOS
+computer has no saved picture: every screenshot of it, with or without `fresh`,
+is a `ConflictError` whose `reason` is `unavailable`. Dropping `fresh` does not
+help and the screenshot does not resume it; call `start()` first.
 
 #### A crop, a smaller picture, a cheaper encoding
 
@@ -738,7 +752,8 @@ checks (a scale out of range or beside a width, a quality on a PNG) throw a
 A suspended computer has only its saved JPEG and cannot shape it: a crop, a
 scale, `format: 'png'` or a quality is a `ConflictError` whose `reason` is
 `unavailable`, which does not clear by waiting. Start the computer, or drop the
-shaping (and `fresh`) for the saved picture; a width or `format: 'jpeg'` may stay.
+shaping (and `fresh`) for the saved picture; a width or `format: 'jpeg'` may
+stay. On a suspended Mac only starting it helps.
 
 #### Cutting a second picture from the same capture
 
@@ -1743,8 +1758,9 @@ on an image that supports it — one bound as a variable for new shells and ever
 value until a restart. A running macOS computer takes no replaced value:
 `stop()` it and `start()` it (`restart()` is a `ConflictError` with reason
 `unsupported` while secrets are bound, and so is `suspend()`). A binding removed
-from a running Mac is deleted from it at once. Live delivery is best effort and
-the answer does not wait for it, so read the computer:
+from a running Mac is deleted from it at once, but `suspend()` stays refused
+until that Mac has been restarted, or stopped and started. Live delivery is best
+effort and the answer does not wait for it, so read the computer:
 
 ```ts
 await c.refresh();
@@ -2460,7 +2476,8 @@ try {
 - **What the platform caps, the driver spans.** A `key` with `repeat` is pressed
   once per repeat, text longer than 400 characters is typed in pieces, and a
   `wait` of up to 300 seconds is waited in the platform's 30-second pieces. A
-  `hold_key` is at most 30 seconds, because a hold cannot be split.
+  `hold_key` is at most 30 seconds (10 on a macOS computer), because a hold
+  cannot be split.
 - **`zoom` crops the capture it measured.** Each zoom measures the screen with
   a fresh thumbnail, maps the model's rectangle into that capture's own pixels,
   and asks for the crop [by the capture's name](#cutting-a-second-picture-from-the-same-capture),
@@ -2867,35 +2884,43 @@ A suspend can be refused, and not every refusal clears by waiting. A
 `ConflictError` with `reason: "contention"` does (a capture, clone or migration
 reading the disk, or secrets on their way to the guest). `reason: "unsupported"`
 clears only with a stop and a start, or a host repair by support. A macOS
-computer with secrets bound gets the same reason and cannot be suspended at all
-while they are bound: `stop()` it instead, which ends its session. A 409 with no
-`reason` is unclassified. An `UnavailableError` (503) can mean the host does
-not have the disk space to save this computer's memory right now. On a macOS
-computer that is a 507 instead, an `APIError` with
-`err.code === "insufficient_storage"`: nothing was paused or saved and the
-computer keeps running. Try again later under a new idempotency key (`suspend()`
-sends a fresh one unless you pass your own), since the same key answers
-`idempotency_outcome_unknown`, or stop the computer, which ends its session.
+computer with secrets bound gets the same reason: `stop()` it instead, which
+ends its session, or remove every binding (`setSecrets([])`) and `restart()` it
+before suspending. Removing them is not enough by itself: a Mac whose binding
+was removed or renamed while it ran is refused the same way until it has been
+restarted, or stopped and started. A 409 with no `reason` is unclassified. An
+`UnavailableError` (503) can mean the host does not have the disk space to save
+this computer's memory right now. On a macOS computer that is a 507 instead, an
+`APIError` with `err.code === "insufficient_storage"`: nothing was paused or
+saved and the computer keeps running. Try again later, or stop the computer,
+which ends its session.
 
 `suspendNotStarted(err)` recognises a refusal made before saving began: a 400,
-409 or 503 whose body carries `suspend_outcome: "not_started"`. Nothing was
-paused or saved and the computer keeps running, so the same call may be sent
-again later under the same idempotency key. A refusal **without** it, other than
-that 507, may already have saved the session, whatever its status: call
-`c.refresh()` before any other
-lifecycle call, because `stop()` discards a saved session.
+409, 503 or 507 whose body carries `suspend_outcome: "not_started"`. Nothing was
+paused or saved, so the suspend may be sent again later. After a 503 or 507 from
+a macOS computer send it under a new idempotency key (`suspend()` sends a fresh
+one unless you pass your own), since the same key answers
+`idempotency_outcome_unknown`; after any other such refusal the same key works.
+A refusal **without** the field may already have saved the session, whatever its
+status: call `c.refresh()` before any other lifecycle call, because `stop()`
+discards a saved session.
 
 ```ts
 try {
   await c.suspend();
 } catch (err) {
-  if (suspendNotStarted(err)) { /* still running: try again later */ }
-  else if (err instanceof APIError && err.code === 'insufficient_storage') {
-    /* a Mac short of disk: still running; try again later with a new key */
-  }
+  if (suspendNotStarted(err)) { /* nothing was saved: try again later (on a Mac, under a new key) */ }
   else { await c.refresh(); /* read c.isSuspended before stop() or restart() */ }
 }
 ```
+
+`suspend()` answers once the memory is on disk, which is usually seconds but can
+be minutes for a computer with a lot of memory, a busy disk or a macOS computer,
+so it waits at least 1,880 seconds rather than the default 60. Your runtime can
+give up first: Node's built-in fetch waits 300 seconds for response headers.
+Giving up does not cancel the suspend, which may still be running or may have
+finished: after a `ConnectionInterruptedError`, call `c.refresh()` before
+`stop()` or `restart()`.
 
 `await c.start({ resumeOnly: true })` resumes only if a saved session still
 exists. If the computer is stopped without one, the request succeeds without
@@ -4759,9 +4784,11 @@ next step:
 | `STORAGE_OVER_PLAN` | 402 | The account stores more than its plan includes, past the notice period after a plan change: no computer can be created, cloned, started, restarted, restored or resumed (including by a call that would wake a suspended one) until it fits. Final until then: delete computers or snapshots you no longer need, or choose a larger plan. |
 | `MACOS_LICENCE_REQUIRED` | 403 | A macOS computer on an account that has not accepted Apple's macOS licence. An owner accepts it on the Billing page; then send the call again. |
 | `MACOS_PLAN_REQUIRED` | 403 | Starting, restoring or resuming a macOS computer on a plan macOS does not run on (it runs only on pay as you go). Nothing was started. Final until the account's plan changes; a computer already running is not stopped. |
+| `host_full` | 503 | Creating a macOS computer, or cloning one or a snapshot of one, when the account's Mac is full. It holds at most two computers, stopped, suspended and building ones included, and keeps each one's memory aside until it is deleted. Nothing was created. Sending it again answers the same, and stopping or suspending a computer does not help: delete one of the account's macOS computers (when cloning a computer, not the one you are cloning; when cloning a snapshot, keep the snapshots) or, for a create where memory is what is short, ask for less `ramMb`. A create on a full Mac can also answer a 503 with no `code` and a message beginning `No hypervisor can take a new computer right now` or `No hypervisor has room for that computer right now`; nothing was created then either, but that message can also have a cause that passes. |
 | `store_not_encrypted` | 409 | A create or clone refused because new computers are made only on hosts verified as encrypting their storage, and the one it needed is not verified right now. Nothing was done and the source is unchanged; a later retry may work. |
 | `store_not_encrypted` | 503 | `builds.start()`: no builder verified as encrypting its storage is taking builds right now. Nothing was sent and no build was charged; the same build may work later (an `UnavailableError` with `code` set). |
-| `insufficient_storage` | 507 | Suspending a macOS computer whose Mac has too little free disk to save the session. Nothing was saved and the computer is still running. Try again later under a new idempotency key, or stop it. |
+| `insufficient_storage` | 507 | Suspending a macOS computer whose Mac has too little free disk to save the session. Nothing was saved and the computer is still running (`suspendNotStarted(err)` is true). Try again later under a new idempotency key, or stop it. |
+| `suspend_failed` | 503 | Suspending a macOS computer whose guest, or the service that runs it, did not answer. With `suspend_outcome: "not_started"` (`suspendNotStarted(err)` is true) nothing was saved and the computer is still running: try again later under a new idempotency key. Without it, or on a 500, the session may have been saved: `refresh()` the computer first. |
 
 The account's policy switches (see [Account policy](#account-policy)) have
 codes of their own, all on a 403 (`PermissionDeniedError`):
@@ -4774,11 +4801,14 @@ codes of their own, all on a 403 (`PermissionDeniedError`):
 | `POLICY_LOCKED` | `updatePolicy()` tried to turn off a switch Mandala set (`lockedByOperator`). Nothing in the request was applied; only Mandala support can turn it off. |
 | `MFA_NOT_ENROLLED` | `updatePolicy({ requireMfa: true })` from an owner who has no second factor themselves. Nothing was applied: set it up first, in Settings under Security. |
 
-A 503 answering a change usually means its outcome is unknown. `TRIAL_FULL` and
-`TRIAL_UNAVAILABLE` are the exception, and `trialUnavailable(err)` recognises them: the call was refused before
-it was sent anywhere, so there is nothing to look for or clean up. `isTransient`
-still answers false, because only one of them clears soon and sending a create again
-is your decision.
+A 503 answering a change usually means its outcome is unknown. Some codes are
+exceptions. `TRIAL_FULL` and `TRIAL_UNAVAILABLE`, which `trialUnavailable(err)`
+recognises, were refused before they were sent anywhere. `host_full` (a macOS
+create or clone on a full Mac) and `store_not_encrypted` were refused with
+nothing created or built. After any of these there is nothing to look for or
+clean up. `isTransient` still answers false for them: `host_full` clears only
+when a macOS computer is deleted or less memory is asked for, and sending a
+create again is your decision.
 
 Every `APIError` exposes optional `requestId`, `allow` and `wwwAuthenticate`
 properties. `requestId` uses a nonblank `X-Request-ID` response header first,
@@ -4896,6 +4926,14 @@ themselves even without a word, and `isTransient` says true to them:
 `idempotency_in_progress` (the first call under that key is still running) and
 `WORKSPACE_MOVING` (a workspace change still settling). A word beside either
 wins, so `WORKSPACE_MOVING` with `reason: "unsupported"` is final.
+
+Three more can end without a change from you, and `isTransient` still says false
+to them, because a retry loop is not the remedy: `TRIAL_CREATE_PENDING` and the
+409 `store_not_encrypted` (both in the table above), and a macOS create refused
+with no `code` and a message that begins `The Mac assigned to this account`.
+Nothing was created by that last one. If the Mac is taking no new computers or
+is not answering, try again later, when it is back in service; if the message
+says it is no longer registered, or is not registered as a Mac, contact support.
 
 `MoveRequiredError` is the exception, and it is a subclass so that code matching
 on the family keeps working. It means the size you asked for is more RAM than the
@@ -5584,10 +5622,13 @@ Screenshot always writes the image bytes to the required `-o`/`--output` file.
 Its JSON result reports `{ "path": "screen.png", "bytes": 12345 }`; it never
 embeds or JSON-encodes the image. On a suspended computer the image is the frame
 saved as it was suspended, not a live capture: the result then carries
-`"suspended": true`, and without `--json` a note says so on stderr. `--width` scales the requested image, and
-`--fresh` requests a new capture. `--region X,Y,WIDTH,HEIGHT` crops in screen
-pixels, `--scale` shrinks by a factor (not with `--width`), `--format` picks
-`png` or `jpeg`, and `--quality` sets a JPEG's quality.
+`"suspended": true`, and without `--json` a note says so on stderr. A suspended
+macOS computer has no saved frame: the command fails with the platform's 409
+(`reason` `unavailable`) and writes no file, so run `computers start` first.
+`--width` scales the requested image, and `--fresh` requests a new capture.
+`--region X,Y,WIDTH,HEIGHT` crops in screen pixels, `--scale` shrinks by a
+factor (not with `--width`), `--format` picks `png` or `jpeg`, and `--quality`
+sets a JPEG's quality.
 
 `computers rename COMPUTER NAME` changes only the label. `computers resize`
 takes any of `--cpu`, `--ram-mb` and `--disk-gb`, and needs the computer

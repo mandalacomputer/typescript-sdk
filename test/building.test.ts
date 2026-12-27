@@ -361,7 +361,7 @@ describe('input bodies', () => {
   });
 
   it('refuses a held key past the same cap, for the same reason', () => {
-    expect(() => P.holdKeyBody(['shift'], 31)).toThrow(/30 seconds/);
+    expect(() => P.holdKeyBody(['shift'], 31)).toThrow(/30 seconds \(10 on a macOS computer\)/);
     expect(P.holdKeyBody(['shift'], 30)).toEqual({
       action: 'hold_key',
       keys: ['shift'],

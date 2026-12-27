@@ -459,7 +459,7 @@ export class MandalaComputerToolset extends BetaAbstractComputerToolset20260801 
       input.duration,
       'duration',
       PLATFORM_HOLD,
-      '; a key is held for 30 seconds at most',
+      '; a key is held for 30 seconds at most (10 on a macOS computer)',
     );
     await this.#call(ctx, (signal) => this.computer.holdKey(keys, duration, { signal }));
   }

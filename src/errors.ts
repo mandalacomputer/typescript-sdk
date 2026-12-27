@@ -495,9 +495,10 @@ export function refusedWhileDraining(err: unknown): err is APIError {
  * Whether this is a free trial's create, start or restart refused before it was
  * sent anywhere: a `503` whose `code` is `TRIAL_FULL` (every trial slot is in
  * use; `retryAfterMs` says when to ask again) or `TRIAL_UNAVAILABLE` (trials are
- * paused). Nothing happened and nothing was used up, unlike every other `503`
- * answered to a change, whose outcome is unknown, so there is nothing to look
- * for or clean up.
+ * paused). Nothing happened and nothing was used up, so there is nothing to
+ * look for or clean up. Most other `503`s answered to a change leave its
+ * outcome unknown; see {@link UnavailableError} for `host_full`, which does
+ * not.
  *
  * {@link isTransient} still answers false: only one of the two clears in
  * seconds, and sending a create again is the caller's decision. A body that
@@ -517,26 +518,31 @@ export function trialUnavailable(err: unknown): err is UnavailableError {
 
 /**
  * Whether this is a refusal of `suspend()` that the platform says was made
- * before saving began: a `400`, `409` or `503` whose body carries
- * `suspend_outcome: "not_started"`. Nothing was paused or saved, the computer
- * keeps running, and the same call may be sent again under the same
- * idempotency key.
+ * before saving began: a `400`, `409`, `503` or `507` whose body carries
+ * `suspend_outcome: "not_started"`. Nothing was paused or saved by this call,
+ * and the suspend may be sent again later. (The `507`, with
+ * `code: "insufficient_storage"`, is a macOS computer whose Mac is short of
+ * disk.)
+ *
+ * This does not say that the same idempotency key can be used again. After a
+ * `503` or `507` from a macOS computer the key is spent and answers
+ * `409 idempotency_outcome_unknown`: send the later attempt under a new key (a
+ * call without `idempotencyKey` sends one). After any other refusal carrying
+ * the field, the same key may be sent again.
  *
  * Without the field, a refused suspend may already have saved the computer's
- * session, and the status alone does not say whether saving began. The one
- * exception is a `507` with `code: "insufficient_storage"`, from a macOS
- * computer short of disk: it never saved anything and the computer keeps
- * running, but this answers false for it because the same idempotency key
- * cannot be used again. Send a later attempt under a new key. Otherwise read the
- * computer (`refresh()`) before any other lifecycle call: `stop()` discards a
- * saved session.
+ * session, and the status alone does not say whether saving began: read the
+ * computer (`refresh()`) before any other lifecycle call, because `stop()`
+ * discards a saved session.
  *
  * {@link isTransient} still answers false for a `503` here: whether to suspend
  * again is the caller's decision, as with {@link trialUnavailable}.
  */
 export function suspendNotStarted(err: unknown): err is APIError {
   if (!(err instanceof APIError) || viaRedirect.has(err)) return false;
-  if (err.status !== 400 && err.status !== 409 && err.status !== 503) return false;
+  if (err.status !== 400 && err.status !== 409 && err.status !== 503 && err.status !== 507) {
+    return false;
+  }
   return errorRecord(err.body)?.suspend_outcome === 'not_started';
 }
 
@@ -1090,18 +1096,32 @@ export class MethodNotAllowedError extends APIError {
  * the platform added for the purpose, and the one its reference says to switch
  * on rather than the sentence, which is prose and is rewritten.
  *
- * And the rest are decisions: a public URL label that is taken, a plan's limit
- * reached, a webhook that is disabled, an SSH key already registered. None of
- * those carries a word, and the platform says an absent word is no
- * classification rather than "passing", so {@link isTransient} calls a 409
- * without a transient `reason` final unless its {@link APIError.code} is one
- * that clears by itself (`idempotency_in_progress`, `WORKSPACE_MOVING`) —
+ * And most of the rest are decisions: a public URL label that is taken, a
+ * plan's limit reached, a webhook that is disabled, an SSH key already
+ * registered. None of those carries a word, and the platform says an absent
+ * word is no classification rather than "passing", so {@link isTransient} calls
+ * a 409 without a transient `reason` final unless its {@link APIError.code} is
+ * one that clears by itself (`idempotency_in_progress`, `WORKSPACE_MOVING`) —
  * OPL-5973. Read {@link APIError.code} to tell the decisions apart.
  *
- * One reasonless 409 does clear: a trial's `TRIAL_CREATE_PENDING`, while its
- * computer is being created. {@link isTransient} still answers false, because
- * the remedy is to wait for that computer and not to create again: a resend
- * after it finishes makes a second one.
+ * A few reasonless 409s can still end without a change from you.
+ * {@link isTransient} answers false for them on purpose, because sending the
+ * same request in a loop is not the remedy:
+ *
+ * - `code: "TRIAL_CREATE_PENDING"` — a trial's computer is still being created.
+ *   Wait for that computer and do not create again: a resend after it finishes
+ *   makes a second one.
+ * - `code: "store_not_encrypted"` on a create or a clone — a host could not
+ *   verify that its storage is encrypted, and nothing was made. A create sent
+ *   again may be placed on another host and work, so try once or twice, not in a
+ *   loop. A clone works only once the host holding its source is verified again,
+ *   so try that later.
+ * - A macOS create with no `code`, whose message begins `The Mac assigned to
+ *   this account` — nothing was created. When that Mac is taking no new
+ *   computers or is not answering, a create sent later can succeed once it is
+ *   back in service; sending it again at once answers the same. When the message
+ *   says it is no longer registered, or is not registered as a Mac, contact
+ *   support.
  */
 export class ConflictError extends APIError {
   override name = 'ConflictError';
@@ -1360,6 +1380,13 @@ export class RateLimitError extends APIError {
  * A 503 with a `code` of `TRIAL_FULL` or `TRIAL_UNAVAILABLE` is a trial's create,
  * start or restart refused before it was sent anywhere: see
  * {@link trialUnavailable}.
+ *
+ * A 503 with a `code` of `host_full` is a macOS create or clone refused because
+ * the account's Mac is full (at most two computers, each one's memory kept aside
+ * until it is deleted, running or not). Nothing was created. Sending it again
+ * answers the same until one of the account's macOS computers is deleted or, for
+ * a create short of memory, less `ramMb` is asked for; stopping or suspending
+ * one does not help.
  */
 export class UnavailableError extends APIError {
   override name = 'UnavailableError';

@@ -2728,7 +2728,7 @@ export function holdKeyBody(keys: readonly string[], seconds: number): Json {
   // long before that and be refused as a timeout, which is the wrong name.
   if (seconds > 30) {
     throw new ValidationError(
-      'the platform caps a held key at 30 seconds; call holdKey() again for longer',
+      'the platform caps a held key at 30 seconds (10 on a macOS computer); call holdKey() again for longer',
     );
   }
   return { action: 'hold_key', keys: [...keys], duration: seconds };
