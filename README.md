@@ -544,6 +544,13 @@ sent (the platform would answer it with a 400), so round a computed position. Mo
 nothing held down. A `drag` with no `from` starts where the pointer is, and is
 refused if nothing has placed it yet.
 
+On a macOS computer, a click, `mouseDown`, `mouseUp` or `scroll` with no
+coordinate acts where the API last put the pointer, not where a person has since
+moved it on the desktop. While the cursor position is not known, as on a new
+computer, it is refused with a `400` (`code` `invalid_input`), and so is a `drag`
+with no `from`: give a coordinate, or `move` first. The refusal comes when the
+action runs, so a suspended computer has been resumed first.
+
 `type` takes 1 to 400 characters. Plain ASCII is typed as key events, about
 12 ms a character; text with anything else in it is typed whole by a guest
 helper using GTK Unicode composition, which works in supported Chromium GTK3 and
@@ -887,9 +894,9 @@ nothing of the *hardware*: no cold boot, no permission from a browser. What a
 Linux guest does need is the desktop's clipboard tool — `xclip` on an X11 image, or
 `wl-clipboard` (`wl-paste`/`wl-copy`) on a Wayland one such as Omarchy, and
 `c.desktop` says which — and every current image carries the tool its desktop
-needs. So in practice this is the road that works on every computer, and where
-it is not, the refusal says so. (The other road is RFB extended cut text over
-the desktop socket, which is live and conditional; see
+needs. So in practice this is the road that works on every Linux and Windows
+computer, and where it is not, the refusal says so. (The other road is RFB
+extended cut text over the desktop socket, which is live and conditional; see
 [Showing somebody the desktop](#showing-somebody-the-desktop).)
 
 A Windows guest needs no tool: the platform reads and writes the clipboard of
@@ -1823,11 +1830,12 @@ window, clipboard — plus one summary row per managed-agent run (route `agent`,
 carrying `funded` and `costUsd`), kept for up to seven days with no command,
 output or typed text. Each input or shell command a run sends to the desktop is
 also its own row, with channel `managed-agent`, so one run can add many rows;
-its screenshots are not recorded. To count or list runs, filter on
-`route === 'agent'`, not on the channel. `signals` are the daemon's ephemeral
-observations: process exits, starts, stops, suspends. Neither wakes the
-computer, neither is complete coverage, and an accepted background request is
-not its completion.
+its screenshots are not recorded as activities. A background or scheduled run
+keeps each step's screenshot with the run for up to seven days, for replay in
+the dashboard. To count or list runs, filter on `route === 'agent'`, not on the
+channel. `signals` are the daemon's ephemeral observations: process exits,
+starts, stops, suspends. Neither wakes the computer, neither is complete
+coverage, and an accepted background request is not its completion.
 
 `activityResults` lists the newest retained objects linked to one activity, up
 to eight (`more` says whether there are others). Each item's `kind` says which
@@ -4003,8 +4011,10 @@ subscription lapses and its plan kept more than the last 7 daily automatic
 snapshots, its window goes on applying for at least 30 more days, and the
 account's owners are emailed the date it ends. After that, an account with no
 plan keeps the last 7 daily automatic snapshots, and one that bought a smaller
-plan meanwhile keeps what that plan keeps. `retention()` does not report that
-grace period.
+plan meanwhile keeps what that plan keeps. If that smaller plan lapses too before
+the emailed date, the date does not move and no new email is sent, so what it
+kept can go less than 30 days after its own lapse. `retention()` does not report
+that grace period.
 
 **`restore()` returns once the restore is done.** It asks the platform to answer
 as soon as the restore is accepted, and when it does, waits on the restore's
@@ -4054,8 +4064,9 @@ key: the restore may have been received and may still be running, so find it wit
 `client.operations.list({ idempotencyKey: err.idempotencyKey })`. A wait that
 fails with something the SDK did not raise (a custom `fetch` rejecting a poll,
 an abort that was not your `signal`) rejects with a `WaitFailedError` carrying
-the key and the operation, with the failure as `cause`. The CLI exits non-zero for each of these (130 for
-Ctrl-C) and prints the key, and the operation when there is one.
+the key and the operation, with the failure as `cause`. The CLI exits non-zero
+for each of these (130 for Ctrl-C) and prints the key, and the operation when
+there is one.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
 is what works there, because a restore puts the disk back on a source that no
@@ -4377,9 +4388,13 @@ Agent schedules that act as the key (it created them, or was the last to change
 them) are paused with `pausedReason` `credential`; resume them with
 `client.agentSchedules.resume(id)` from a client using another key. Guest tokens
 end at once on every computer the key could reach, and none is issued there for
-ten minutes. SSH keys added through the key are removed. To rotate a key without
-pausing its schedules, first change each one with the new key, which must not
-expire or be limited to computers, and then revoke the old key:
+ten minutes. For a key that had already expired, both count from its expiry:
+revoking it later does not end the tokens issued since. SSH keys added through
+the key are removed. To rotate a key without pausing its schedules, first change
+each one with the new key, which must not expire or be limited to computers, and
+then revoke the old key. Read the schedules just before
+(`agentSchedules.list()`), because the update writes the value you send over any
+newer edit:
 
 ```ts
 // `next` is a client using the new key
@@ -4901,7 +4916,7 @@ next step:
 | `STORAGE_OVER_PLAN` | 402 | The account stores more than its plan includes, past the notice period after a plan change: no computer can be created, cloned, started, restarted, restored or resumed (including by a call that would wake a suspended one) until it fits. Final until then: delete computers or snapshots you no longer need, or choose a larger plan. |
 | `MACOS_LICENCE_REQUIRED` | 403 | A macOS computer on an account that has not accepted Apple's macOS licence. An owner accepts it on the Billing page; then send the call again. |
 | `MACOS_PLAN_REQUIRED` | 403 | Starting, restoring or resuming a macOS computer on a plan macOS does not run on (it runs only on pay as you go). Nothing was started. Final until the account's plan changes; a computer already running is not stopped. |
-| `host_full` | 503 | Creating a macOS computer, or cloning one or a snapshot of one, when the account's Mac is full. It holds at most two computers, stopped, suspended and building ones included, and keeps each one's memory aside until it is deleted. Nothing was created. Sending it again answers the same, and stopping or suspending a computer does not help: delete one of the account's macOS computers (when cloning a computer, not the one you are cloning; when cloning a snapshot, keep the snapshots) or, for a create where memory is what is short, ask for less `ramMb`. A create on a full Mac can also answer a 503 with no `code` and a message beginning `No hypervisor can take a new computer right now` or `No hypervisor has room for that computer right now`; nothing was created then either, but that message can also have a cause that passes. |
+| `host_full` | 503 | Creating a macOS computer, or cloning one or a snapshot of one, when the account's Mac is full. It holds at most two computers, stopped, suspended and building ones included, and keeps each one's memory aside until it is deleted. Nothing was created. Sending it again answers the same, and stopping or suspending a computer does not help: delete one of the account's macOS computers (when cloning a computer, not the one you are cloning; when cloning a snapshot, keep the snapshots) or, for a create where memory is what is short, ask for less `ramMb`. Deleting a computer frees only its own `ramMb`: if that and the memory already free come to less than the snapshot's `ramMb`, its clone is refused again, and it can take deleting both computers, so compare the sizes before deleting. When memory is what is short, the message says how much is free; when the Mac already holds two computers, it does not. A create on a full Mac can also answer a 503 with no `code` and a message beginning `No hypervisor can take a new computer right now` or `No hypervisor has room for that computer right now`; nothing was created then either, but that message can also have a cause that passes. |
 | `store_not_encrypted` | 409 | A create or clone refused because new computers are made only on hosts verified as encrypting their storage, and the one it needed is not verified right now. Nothing was done and the source is unchanged; a later retry may work. |
 | `store_not_encrypted` | 503 | `builds.start()`: no builder verified as encrypting its storage is taking builds right now. Nothing was sent and no build was charged; the same build may work later (an `UnavailableError` with `code` set). |
 | `insufficient_storage` | 507 | Suspending a macOS computer whose Mac has too little free disk to save the session. Nothing was saved and the computer is still running (`suspendNotStarted(err)` is true). Try again later under a new idempotency key, or stop it. |

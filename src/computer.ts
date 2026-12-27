@@ -4596,6 +4596,13 @@ export class Computer {
   /**
    * Click. With no coordinate, clicks wherever the pointer already is.
    *
+   * On a macOS computer that is where the API last put the pointer, not where a
+   * person has since moved it on the desktop. While the cursor position is not
+   * known, as on a new computer, any click without a coordinate is refused with
+   * a `400` (`code` `'invalid_input'`): give one, or {@link move} first. The
+   * refusal comes when the action runs, so a suspended computer has been resumed
+   * first.
+   *
    * `modifiers` are held down for the click, e.g.
    * `click(100, 200, ['shift'])` to extend a selection.
    *
@@ -4848,6 +4855,13 @@ export class Computer {
    * Scroll the wheel, first moving to `(x, y)` when a point is given.
    *
    * With no coordinate it scrolls whatever is under the pointer.
+   *
+   * On a macOS computer that is where the API last put the pointer, not where a
+   * person has since moved it on the desktop. While the cursor position is not
+   * known, as on a new computer, a scroll without a coordinate is refused with
+   * a `400` (`code` `'invalid_input'`): give one, or {@link move} first. The
+   * refusal comes when the action runs, so a suspended computer has been resumed
+   * first.
    *
    * `direction` is up, down, left or right. Horizontal scrolling needs a
    * hypervisor running QEMU 7.1 or newer; an older one refuses it by name rather
@@ -7366,8 +7380,10 @@ export class Computer {
    * safe metadata, newest first. Each input or shell command a run sends to the
    * desktop is also its own row, with channel `managed-agent`, so one run can
    * add many rows; its summary is the row whose route is `agent`. A run's
-   * screenshots are not recorded. No command, output or typed text is kept.
-   * Reads work while the computer is stopped or suspended and never wake it.
+   * screenshots are not recorded as activities; a background or scheduled run
+   * keeps each step's screenshot with the run for up to seven days, for replay
+   * in the dashboard. No command, output or typed text is kept. Reads work while
+   * the computer is stopped or suspended and never wake it.
    *
    * Follow {@link ActivityPage.nextCursor} for older rows. To watch for new
    * rows and late outcomes, pass {@link ActivityPage.changesCursor} back with
