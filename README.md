@@ -4049,11 +4049,13 @@ with `wait` on it throws `AcceptedUnconfirmedError` (`code`
 wait with `signal` stops the waiting, not the restore: it rejects with a
 `WaitCancelledError` named `AbortError`, carrying that restore's own key and
 operation, with the signal's reason as `cause` (restores sharing one signal
-each get their own). A wait that fails with something the SDK did not raise
-(a custom `fetch` rejecting a poll, an abort that was not your `signal`)
-rejects with a `WaitFailedError` carrying the same two fields, with the
-failure as `cause`. The CLI exits non-zero for each of these (130 for
-Ctrl-C) and prints the key and the operation.
+each get their own). Cancelled before the platform answered, it carries only the
+key: the restore may have been received and may still be running, so find it with
+`client.operations.list({ idempotencyKey: err.idempotencyKey })`. A wait that
+fails with something the SDK did not raise (a custom `fetch` rejecting a poll,
+an abort that was not your `signal`) rejects with a `WaitFailedError` carrying
+the key and the operation, with the failure as `cause`. The CLI exits non-zero for each of these (130 for
+Ctrl-C) and prints the key, and the operation when there is one.
 
 `restore` is refused on an orphaned snapshot — one whose computer is gone. Clone
 is what works there, because a restore puts the disk back on a source that no

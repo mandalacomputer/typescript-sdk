@@ -2150,6 +2150,30 @@ describe('snapshots', () => {
     expect(error.operation_id).toBe(op);
   });
 
+  it.each([true, false])(
+    'prints the key a restore was sent with when Ctrl-C comes before an answer (json: %s)',
+    async (asJson) => {
+      const h = harness(() => new Promise<Response>(() => {}));
+      const pending = h.run(['snapshots', 'restore', 'snapshot-8'], asJson);
+      await vi.waitFor(() => expect(h.rec.calls).toHaveLength(1));
+      process.emit('SIGINT');
+      const result = await pending;
+      expect(result.code).toBe(130);
+      const key = h.rec.last().headers['Idempotency-Key'];
+      expect(key).toBeTruthy();
+      if (!asJson) {
+        expect(result.err).toContain(key);
+        expect(result.err).toContain('may still be running');
+        return;
+      }
+      const error = result.frames.at(-1).error;
+      expect(error.code).toBe('cancelled');
+      expect(error.message).toContain('may still be running');
+      expect(error.idempotency_key).toBe(key);
+      expect(error).not.toHaveProperty('operation_id');
+    },
+  );
+
   it.each([
     ['an abort that was not Ctrl-C', () => new DOMException('aborted elsewhere', 'AbortError')],
     ['a fetch TypeError', () => new TypeError('fetch failed')],

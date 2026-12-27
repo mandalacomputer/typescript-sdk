@@ -849,7 +849,10 @@ export class Transport {
       );
     }
     if (opts.noTimeout || !this.#timeoutMs) return 0;
-    return Math.max(this.#timeoutMs, min);
+    // Whole milliseconds: AbortSignal.timeout refuses a fraction with a raw
+    // RangeError, before anything is sent. Both are capped at an integer, so
+    // rounding up cannot pass it.
+    return Math.ceil(Math.max(this.#timeoutMs, min));
   }
 
   /**

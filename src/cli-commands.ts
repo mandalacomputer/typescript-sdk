@@ -2921,8 +2921,8 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
         .find(
           (value): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value),
         );
-      // A call the platform had already accepted when the wait for it was
-      // cancelled (a snapshot restore) carries its key and operation: Ctrl-C
+      // A call already sent when it was cancelled (a snapshot restore) carries
+      // its key, and its operation once the platform has accepted it: Ctrl-C
       // stopped the waiting, not the call, so they are what say how it ended.
       const accepted = error as { idempotencyKey?: unknown; operationId?: unknown } | null;
       const key =
@@ -2944,7 +2944,9 @@ export async function runCli(argv: string[], io: CliIO, legacy: LegacyCommands):
             ? `Cancelled. Retain upload ID ${id}; resume with files upload --upload-id and the unchanged source, or inspect/cancel staging with the SDK.`
             : operationId !== undefined
               ? 'Cancelled waiting; the call was accepted and may still be running'
-              : 'Cancelled',
+              : key !== undefined
+                ? 'Cancelled before an answer; the call may have been received and may still be running'
+                : 'Cancelled',
           id ? { uploadId: id } : Object.keys(recovery).length > 0 ? recovery : undefined,
         ),
         130,

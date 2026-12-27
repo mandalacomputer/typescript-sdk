@@ -1543,12 +1543,15 @@ export class AcceptedUnconfirmedError extends MandalaError {
 }
 
 /**
- * A wait was cancelled after the platform accepted the call it was waiting on.
+ * A wait was cancelled after the call it was waiting on had been sent.
  *
- * What `snapshots.restore()` rejects with when its `signal` aborts after the
- * platform accepted the restore. Cancelling stopped the wait, not the call:
+ * What `snapshots.restore()` rejects with when its `signal` aborts once the
+ * restore has been sent. Cancelling stopped the wait, not the call:
  * {@link idempotencyKey} and {@link operationId} are that call's own, so read
  * the operation for how it ended, and send the call again only under that key.
+ * Cancelled before the platform answered, it has no {@link operationId}: the
+ * call may have been received and may still be running, so look for its
+ * operation with `operations.list({ idempotencyKey })`.
  * `cause` is the signal's reason (an `AbortError`, the `TimeoutError` of an
  * `AbortSignal.timeout()`, or whatever it was aborted with), never written to,
  * since one signal can cancel several calls. Its `name` is `AbortError`, so

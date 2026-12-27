@@ -101,6 +101,14 @@ This is the summary you read to decide whether to upgrade.
   finished, so one longer than the client's 60 seconds threw
   `ConnectionInterruptedError` while it carried on. With `wait: false` the
   client's own timeout still applies.
+- Cancelling `snapshots.restore()` with its `signal` before the platform answered
+  rejects with a `WaitCancelledError` carrying the `idempotencyKey` the restore
+  was sent with, and no `operationId`: it may still be running, so send it again
+  only under that key. It threw the signal's bare reason, which names no key.
+  `mandala snapshots restore` prints the key on Ctrl-C there too.
+- A fractional `timeoutMs`, on the client or on a call that gives its request
+  that long, is rounded up to a whole millisecond. It could throw a `RangeError`
+  before anything was sent.
 - `mandala credits` and the documentation of `CreditGrant.grantedMicros`,
   `client.credits.read()` and `InsufficientCreditsError` say that after a plan
   renews the grant is 0 until the period's invoice is paid.

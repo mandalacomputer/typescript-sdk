@@ -1071,6 +1071,22 @@ function withRestoreRecovery(
   return wrapped;
 }
 
+/**
+ * What a restore rejects with when its caller cancelled it before the platform
+ * answered: a fresh {@link WaitCancelledError} with the key the request was sent
+ * under, and no operation, since none was named. The reason itself is `cause`
+ * and is never written to, as in {@link withRestoreRecovery}.
+ */
+function restoreCancelledUnanswered(cause: unknown, idempotencyKey: string): WaitCancelledError {
+  const wrapped = new WaitCancelledError(
+    'the restore was cancelled before the platform answered; it may have been received and may ' +
+      `still be running, so send it again only under idempotency key ${idempotencyKey}`,
+    { cause },
+  );
+  wrapped.idempotencyKey = idempotencyKey;
+  return wrapped;
+}
+
 /** A thrown value, in a few words, for a message. */
 const describeCause = (err: unknown): string =>
   err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -1288,8 +1304,13 @@ export class Snapshots {
    * Cancelling with `signal` stops the wait, not the restore, and rejects with
    * a {@link WaitCancelledError} carrying the same two fields: named
    * `AbortError`, with the signal's reason (or whatever the cancelled poll
-   * threw) as `cause`. The reason itself is never thrown or written to, so
-   * restores sharing one signal each report their own key and operation.
+   * threw) as `cause`. Cancelled before the platform answered, with `wait` on
+   * or off, it carries only `idempotencyKey`: the restore may have been
+   * received and may still be running, so look for it with
+   * {@link Operations.list} by that `idempotencyKey`. The reason itself is
+   * never written to, so restores sharing one signal each report their own key
+   * and operation. A signal that had already aborted when this was called sends
+   * nothing, and its reason is thrown as it is.
    * A failure of the wait from outside this SDK — something a custom `fetch`
    * threw, or an abort that was not `signal`'s — is wrapped in
    * {@link WaitFailedError}, with the same two fields and the failure as
@@ -1311,19 +1332,30 @@ export class Snapshots {
     // generated for them: a restore the platform accepted is recovered by it.
     const key = headers[IDEMPOTENCY_KEY_HEADER] as string;
     let status = 0;
-    const data = await this.#t.json(
-      'POST',
-      P.snapshotAction(snapshotId, 'restore'),
-      {
-        headers: { ...headers, Prefer: 'respond-async' },
-        // Some restores are answered only once they have finished.
-        minTimeoutMs: waitForIt ? timeoutMs : undefined,
-        signal,
-      },
-      (s) => {
-        status = s;
-      },
-    );
+    // Already cancelled: nothing is sent, so there is no restore to recover.
+    signal?.throwIfAborted();
+    let data: unknown;
+    try {
+      data = await this.#t.json(
+        'POST',
+        P.snapshotAction(snapshotId, 'restore'),
+        {
+          headers: { ...headers, Prefer: 'respond-async' },
+          // Some restores are answered only once they have finished.
+          minTimeoutMs: waitForIt ? timeoutMs : undefined,
+          signal,
+        },
+        (s) => {
+          status = s;
+        },
+      );
+    } catch (err) {
+      // The transport throws the caller's own reason for a cancellation, which
+      // names no key. Any other error is the platform's answer or a failure
+      // that already says what is known.
+      if (signal?.aborted && err === signal.reason) throw restoreCancelledUnanswered(err, key);
+      throw err;
+    }
     const ack = toLifecycleAck(data);
     // 202 is the platform saying it accepted the restore and has not finished
     // it; any other success is a restore that is already done.
