@@ -106,6 +106,10 @@ This is the summary you read to decide whether to upgrade.
   was sent with, and no `operationId`: it may still be running, so send it again
   only under that key. It threw the signal's bare reason, which names no key.
   `mandala snapshots restore` prints the key on Ctrl-C there too.
+- Cancelling a call that carries an idempotency key no longer writes that key
+  onto the signal's reason. Where the reason was the
+  `ConnectionInterruptedError` of another call, that error then named the wrong
+  call's key.
 - A fractional `timeoutMs`, on the client or on a call that gives its request
   that long, is rounded up to a whole millisecond. It could throw a `RangeError`
   before anything was sent.

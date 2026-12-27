@@ -1353,7 +1353,8 @@ export class Snapshots {
       // The transport throws the caller's own reason for a cancellation, which
       // names no key. Any other error is the platform's answer or a failure
       // that already says what is known.
-      if (signal?.aborted && err === signal.reason) throw restoreCancelledUnanswered(err, key);
+      if (signal?.aborted && Object.is(err, signal.reason))
+        throw restoreCancelledUnanswered(err, key);
       throw err;
     }
     const ack = toLifecycleAck(data);

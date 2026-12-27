@@ -915,6 +915,9 @@ export class Transport {
         const sent = await this.#fetchRaw(method, path, opts, operation);
         return await read(sent);
       } catch (error) {
+        // The caller's own reason goes back as it is, never written to: it can be
+        // an error of this SDK that already names another call's key.
+        if (opts.signal?.aborted && Object.is(error, opts.signal.reason)) throw error;
         if (operation.signal?.aborted) throw withIdempotencyKey(error, opts);
         const delay = this.#retryDelay(method, path, error, attempt, opts);
         if (delay === undefined) throw withIdempotencyKey(error, opts);

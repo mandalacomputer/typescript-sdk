@@ -733,6 +733,46 @@ describe('snapshots.restore, answered early (OPL-6761)', () => {
       expectCancelledUnanswered(b, controller.signal.reason, keyOf('snap-b'));
     });
 
+    // The usual "abort the rest on the first failure": the reason is then an
+    // error of this SDK that already names another restore's key.
+    it.each([
+      ['as it was thrown', false],
+      ['frozen', true],
+    ])(
+      "leaves a failed restore's own error alone when it is the reason (%s)",
+      async (_, frozen) => {
+        const { rec, client } = sdk((call) =>
+          call.path.includes('snap-a')
+            ? Promise.reject(new TypeError('fetch failed'))
+            : new Promise<Response>(() => {}),
+        );
+        const controller = new AbortController();
+        const b = client.snapshots.restore('snap-b', { signal: controller.signal }).catch((e) => e);
+        const errA = await client.snapshots.restore('snap-a').catch((e) => e);
+        const keyOf = (id: string) =>
+          rec.calls.find((c) => c.path.includes(id))!.headers['Idempotency-Key'];
+        expect(errA).toBeInstanceOf(ConnectionInterruptedError);
+        expect(errA.idempotencyKey).toBe(keyOf('snap-a'));
+        if (frozen) Object.freeze(errA);
+        controller.abort(errA);
+        expectCancelledUnanswered(await b, errA, keyOf('snap-b'));
+        expect(keyOf('snap-a')).not.toBe(keyOf('snap-b'));
+        expect(errA.idempotencyKey).toBe(keyOf('snap-a'));
+      },
+    );
+
+    it('names the key when the reason is not equal to itself', async () => {
+      const controller = new AbortController();
+      const { rec, client } = sdk(() => {
+        queueMicrotask(() => controller.abort(Number.NaN));
+        return new Promise<Response>(() => {});
+      });
+      const err = await client.snapshots
+        .restore('snap-1', { signal: controller.signal })
+        .catch((e) => e);
+      expectCancelledUnanswered(err, Number.NaN, rec.last().headers['Idempotency-Key']);
+    });
+
     it('throws the bare reason, and sends nothing, for a signal already aborted', async () => {
       const { rec, client } = sdk();
       const signal = AbortSignal.abort();
