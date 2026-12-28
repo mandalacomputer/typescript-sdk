@@ -7,8 +7,8 @@
 class Mandala < Formula
   desc "Command-line client for Mandala Computer cloud desktops"
   homepage "https://mandala.computer"
-  url "https://registry.npmjs.org/mandala-computer/-/mandala-computer-0.37.0.tgz"
-  sha256 "7fa7f390bf3600a0417eabc8d84108d5ce241c543cf894da41c241ac6775129a"
+  url "https://registry.npmjs.org/mandala-computer/-/mandala-computer-0.38.0.tgz"
+  sha256 "4deaaf6bf196816e5f9ea03eed1f06adf2572b35d4f7e4d9cb6e7e6838ba1f68"
   license "MIT"
 
   livecheck do
