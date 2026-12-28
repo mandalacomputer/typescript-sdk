@@ -7379,11 +7379,11 @@ export class Computer {
    * window and clipboard calls, plus one summary row per managed-agent run — as
    * safe metadata, newest first. Each input or shell command a run sends to the
    * desktop is also its own row, with channel `managed-agent`, so one run can
-   * add many rows; its summary is the row whose route is `agent`. A run's
-   * screenshots are not recorded as activities; a background or scheduled run
-   * keeps each step's screenshot with the run for up to seven days, for replay
-   * in the dashboard. No command, output or typed text is kept. Reads work while
-   * the computer is stopped or suspended and never wake it.
+   * add many rows; its summary is the row whose route is `agent`. No
+   * command, output or typed text is kept in a row. A run's screenshots are not
+   * recorded as activities; a background or scheduled run keeps each step's
+   * screenshot with the run for up to seven days, for replay in the dashboard.
+   * Reads work while the computer is stopped or suspended and never wake it.
    *
    * Follow {@link ActivityPage.nextCursor} for older rows. To watch for new
    * rows and late outcomes, pass {@link ActivityPage.changesCursor} back with

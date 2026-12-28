@@ -61,8 +61,10 @@ export class MandalaError extends Error {
    * the connection died or the deadline fired, a `5xx`, or the platform's
    * `409`s saying the keyed call is still running or was never heard to end
    * (platform OPL-5127). Also set on the `WaitCancelledError` of a
-   * `snapshots.restore()` cancelled after it was sent, and on every error from
-   * the wait of an accepted restore. `undefined` on every other error.
+   * `snapshots.restore()` cancelled after it was sent, on the
+   * `AcceptedUnconfirmedError` of one accepted without an operation to wait on,
+   * and on every error from the wait of an accepted restore. `undefined` on
+   * every other error.
    *
    * What a resend with it answers depends on which of those it was. After a
    * dropped connection or timeout, or `idempotency_in_progress`, sending the
